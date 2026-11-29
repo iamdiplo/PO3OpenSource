@@ -1,0 +1,1804 @@
+//@version=6
+// This Pine Script code contains work licensed under the Mozilla Public License 2.0: https://mozilla.org/MPL/2.0/
+// Extracted from ADR Model. Chart SMT from GXV HTF Profiler; HTF 1 from GXV Kronos-Strat.
+// Profiler SMT: Gregorius_XV and cdikici71. HTF candles and sweeps via GXV Slayer Model: Gregorius_XV and Rayan_0725.
+// HTF pane SMT via GXV Equinox Model.
+indicator("✦ GXV PO3 x QT", overlay=true, format=format.price, max_lines_count=500, max_labels_count=500, max_boxes_count=60, calc_bars_count=1000, dynamic_requests=true)
+
+import Gregorius_XV/GXVAssetCorrelationUtils/1 as AC
+
+const string NY_ZONE = "America/New_York"
+
+const string LABEL_GROUP = "On-Chart Labels"
+bool showTextInput = input.bool(true, "Line Labels", inline="levelLabels", group=LABEL_GROUP)
+string textSizeInput = input.string("tiny", "", options=["tiny", "small", "normal", "large"], inline="levelLabels", group=LABEL_GROUP, active=showTextInput)
+color labelColorInput = input.color(#464646, "", inline="levelLabels", group=LABEL_GROUP, active=showTextInput, tooltip="Visibility, size and color for on-chart line labels.")
+
+const string CHART_SMT_GROUP = "Chart SMT"
+const string CHART_PAIRS_GROUP = "Chart SMT · Correlation"
+bool smtHtfInput = input.bool(true, "HTF SMT", group=CHART_SMT_GROUP, inline="smtHtf")
+color smtHtfColor = input.color(#dbdbdb, "", group=CHART_SMT_GROUP, inline="smtHtf", active=smtHtfInput)
+string smtHtfStyle = input.string("Solid", "", options=["Solid", "Dashed", "Dotted"], group=CHART_SMT_GROUP, inline="smtHtf", active=smtHtfInput, tooltip="1D, 12H and 7H.")
+bool smtMtfInput = input.bool(true, "MTF SMT", group=CHART_SMT_GROUP, inline="smtMtf")
+color smtMtfColor = input.color(#dbdbdb, "", group=CHART_SMT_GROUP, inline="smtMtf", active=smtMtfInput)
+string smtMtfStyle = input.string("Solid", "", options=["Solid", "Dashed", "Dotted"], group=CHART_SMT_GROUP, inline="smtMtf", active=smtMtfInput, tooltip="6H, 4H, 3H and 2H.")
+bool smtLtfInput = input.bool(true, "LTF SMT", group=CHART_SMT_GROUP, inline="smtLtf")
+color smtLtfColor = input.color(#dbdbdb, "", group=CHART_SMT_GROUP, inline="smtLtf", active=smtLtfInput)
+string smtLtfStyle = input.string("Solid", "", options=["Solid", "Dashed", "Dotted"], group=CHART_SMT_GROUP, inline="smtLtf", active=smtLtfInput, tooltip="90m, 1H and 30m on ASR charts.")
+const string SMT_HISTORY_HTF = "HTF Only"
+const string SMT_HISTORY_MTF = "HTF + MTF"
+const string SMT_HISTORY_LTF = "HTF + MTF + LTF"
+bool showPreviousDaySmtInput = input.bool(false, "Show Previous Day SMTs", inline="previousDaySmt", group=CHART_SMT_GROUP)
+string previousDaySmtBucketsInput = input.string(SMT_HISTORY_HTF, "", options=[SMT_HISTORY_HTF, SMT_HISTORY_MTF, SMT_HISTORY_LTF], inline="previousDaySmt", group=CHART_SMT_GROUP, active=showPreviousDaySmtInput, tooltip="Previous New York 18:00 day. LTF SMTs are available on ASR charts.")
+bool showPreviousSessionSmtInput = input.bool(false, "Show Previous Session SMTs", inline="previousSessionSmt", group=CHART_SMT_GROUP)
+string previousSessionSmtBucketsInput = input.string(SMT_HISTORY_HTF, "", options=[SMT_HISTORY_HTF, SMT_HISTORY_MTF, SMT_HISTORY_LTF], inline="previousSessionSmt", group=CHART_SMT_GROUP, active=showPreviousSessionSmtInput, tooltip="From the previous ASR session open to the next scheduled session open.")
+bool chartSmtLabelsInput = input.bool(true, "Labels", inline="chartSmtLabels", group=CHART_SMT_GROUP)
+string chartSmtLabelModeInput = input.string("Show SMT TF", "", options=["Show Bucket type", "Show SMT TF"], inline="chartSmtLabels", group=CHART_SMT_GROUP, active=chartSmtLabelsInput)
+smt_correlation_mode = input.string("Classic", "Mode / Size", options=["GXT", "Classic", "Manual"], inline="chartSmtMode", group=CHART_PAIRS_GROUP)
+smt_correlation_type = input.string("Triad", "", options=["Dyad", "Triad", "Tetrad"], inline="chartSmtMode", group=CHART_PAIRS_GROUP, active=smt_correlation_mode != "Manual")
+manualCorrelation = smt_correlation_mode == "Manual"
+manualPair1On = input.bool(true, 'Pair 1', inline='PAIR1', group=CHART_PAIRS_GROUP, active=manualCorrelation)
+manualPair1 = input.symbol('', '', inline='PAIR1', group=CHART_PAIRS_GROUP, active=manualCorrelation and manualPair1On)
+manualPair1Inverse = input.bool(false, '', inline='PAIR1', tooltip='Invert this companion', group=CHART_PAIRS_GROUP, active=manualCorrelation and manualPair1On)
+manualPair2On = input.bool(true, 'Pair 2', inline='PAIR2', group=CHART_PAIRS_GROUP, active=manualCorrelation)
+manualPair2 = input.symbol('', '', inline='PAIR2', group=CHART_PAIRS_GROUP, active=manualCorrelation and manualPair2On)
+manualPair2Inverse = input.bool(false, '', inline='PAIR2', tooltip='Invert this companion', group=CHART_PAIRS_GROUP, active=manualCorrelation and manualPair2On)
+manualPair3On = input.bool(false, 'Pair 3', inline='PAIR3', group=CHART_PAIRS_GROUP, active=manualCorrelation)
+manualPair3 = input.symbol('', '', inline='PAIR3', group=CHART_PAIRS_GROUP, active=manualCorrelation and manualPair3On)
+manualPair3Inverse = input.bool(false, '', inline='PAIR3', tooltip='Invert this companion', group=CHART_PAIRS_GROUP, active=manualCorrelation and manualPair3On)
+bool smtManualPair1Selected = manualPair1On and manualPair1 != ""
+bool smtManualPair2Selected = manualPair2On and manualPair2 != ""
+bool smtManualPair3Selected = manualPair3On and manualPair3 != ""
+bool smtManualHasMultiplePairs = (smtManualPair1Selected and smtManualPair2Selected) or
+     (smtManualPair1Selected and smtManualPair3Selected) or (smtManualPair2Selected and smtManualPair3Selected)
+bool keepDifferentAssetSmtInput = input.bool(false, "Keep Different-Asset Structures", group=CHART_SMT_GROUP,
+     active=manualCorrelation ? smtManualHasMultiplePairs : smt_correlation_type != "Dyad",
+     tooltip="Allow SMTs with different structures and comparison assets to share a pivot. Requires at least three assets in total.")
+
+const string HTF_GROUP = 'HTF 1 Candles'
+const string SWEEP_GROUP = 'HTF 1 · Sweeps'
+const int CANDLE_GAP = 1
+const int MAX_FORWARD_BARS = 500
+const int CHART_LINE_BUDGET = 50
+// One 60-candle pane (120 wick lines) plus its 25-per-side sweep cap (50).
+const int PANE_LINE_BUDGET = 180
+const int SWEEP_CLUSTER_BARS = 100
+const float SWEEP_PROXIMITY_ATR = 0.2
+bool pane1Input = input.bool(true, 'Show Pane / Candles', group = HTF_GROUP, inline = "pane")
+int candleCountInput = input.int(5, '', minval = 1, maxval = 60, group = HTF_GROUP, inline = "pane", active = pane1Input)
+int rightOffsetInput = input.int(35, 'Offset / Width', minval = 1, maxval = 200, group = HTF_GROUP, inline = 'pane_layout', active = pane1Input)
+int candleWidthInput = input.int(2, '', minval = 1, maxval = 5, group = HTF_GROUP, inline = 'pane_layout', active = pane1Input)
+color bullBodyColorInput = input.color(#ffffff, "Body", group = HTF_GROUP, inline = "body", active = pane1Input)
+color bearBodyColorInput = input.color(#464646, "", group = HTF_GROUP, inline = "body", active = pane1Input, tooltip = "Bullish color, then bearish color.")
+color bullBorderColorInput = input.color(#9c9c9c, "Border", group = HTF_GROUP, inline = "border", active = pane1Input)
+color bearBorderColorInput = input.color(#464646, "", group = HTF_GROUP, inline = "border", active = pane1Input, tooltip = "Bullish color, then bearish color.")
+color bullWickColorInput = input.color(#9c9c9c, "Wick", group = HTF_GROUP, inline = "wick", active = pane1Input)
+color bearWickColorInput = input.color(#9c9c9c, "", group = HTF_GROUP, inline = "wick", active = pane1Input, tooltip = "Bullish color, then bearish color.")
+bool htfLabelShowInput = input.bool(true, "HTF Label", group = HTF_GROUP, inline = "label", active = pane1Input)
+color htfLabelColorInput = input.color(#808080, "", group = HTF_GROUP, inline = "label", active = pane1Input and htfLabelShowInput)
+string htfLabelSizeInput = input.string(size.small, "", options = [size.tiny, size.small, size.normal, size.large, size.huge], group = HTF_GROUP, inline = "label", active = pane1Input and htfLabelShowInput)
+bool htfOpenShowInput = input.bool(false, "Open", group = HTF_GROUP, inline = "htfOpen", active = pane1Input)
+color htfOpenColorInput = input.color(#9c9c9c, "", group = HTF_GROUP, inline = "htfOpen", active = pane1Input and htfOpenShowInput)
+string htfOpenStyleInput = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], group = HTF_GROUP, inline = "htfOpen",
+     active = pane1Input and htfOpenShowInput, tooltip = "Connect the developing HTF open to its exact chart opening candle.")
+bool htfTimerShowInput = input.bool(true, "Remaining Time", group = HTF_GROUP, inline = "timer", active = pane1Input)
+color htfTimerColorInput = input.color(#b8b8b8, "", group = HTF_GROUP, inline = "timer", active = pane1Input and htfTimerShowInput)
+string htfTimerSizeInput = input.string(size.small, "", options = [size.tiny, size.small, size.normal, size.large, size.huge], group = HTF_GROUP, inline = "timer", active = pane1Input and htfTimerShowInput)
+
+bool htfSweepsShowInput = input.bool(true, "HTF Sweeps", group = SWEEP_GROUP, inline = "sweep", active = pane1Input)
+color htfSweepColorInput = input.color(#9c9c9c, "", group = SWEEP_GROUP, inline = "sweep", active = pane1Input and htfSweepsShowInput)
+int htfSweepWidthInput = input.int(1, "", minval = 1, maxval = 4, group = SWEEP_GROUP, inline = "sweep", active = pane1Input and htfSweepsShowInput, tooltip = "Show sweeps, then choose their color and line width.")
+string htfSweepPlacementInput = input.string("HTF Pane", "Sweep Display", options = ["On-Chart", "HTF Pane", "On-Chart + HTF Pane"], group = SWEEP_GROUP, active = pane1Input and htfSweepsShowInput)
+int sweepCapInput = input.int(1, "Sweep Cap", minval = 1, maxval = 25, group = SWEEP_GROUP, active = pane1Input and htfSweepsShowInput,
+     tooltip = "Per pane: one cap per direction for primary OHLC/OLHC sweeps. Newest valid sweeps win, including live C2. Drawing budgets still apply.")
+bool c3ClosureInput = input.bool(true, "C3 Closure", group = SWEEP_GROUP, active = pane1Input and htfSweepsShowInput)
+bool sweepLabelsShowInput = input.bool(true, "Pane Sweep Labels", group = SWEEP_GROUP, inline = "labels", active = pane1Input and htfSweepsShowInput)
+color sweepLabelColorInput = input.color(#464646, "", group = SWEEP_GROUP, inline = "labels", active = pane1Input and htfSweepsShowInput and sweepLabelsShowInput)
+string sweepLabelSizeInput = input.string(size.tiny, "", options = [size.tiny, size.small, size.normal], group = SWEEP_GROUP, inline = "labels", active = pane1Input and htfSweepsShowInput and sweepLabelsShowInput)
+
+
+// Pane SMT uses the GXV Classic profile independently of chart SMT settings.
+const string HTF_SMT_GROUP = 'HTF 1 · SMT'
+htf_smt_show = input.bool(true, 'HTF SMT', inline = 'HTF_SMT', group = HTF_SMT_GROUP, active = pane1Input)
+htf_smt_bull_color = input.color(color.new(#0039ff, 50), '', inline = 'HTF_SMT', group = HTF_SMT_GROUP, active = pane1Input and htf_smt_show)
+htf_smt_bear_color = input.color(color.new(#d30010, 50), '', inline = 'HTF_SMT', group = HTF_SMT_GROUP, active = pane1Input and htf_smt_show, tooltip = "Bullish color, then bearish color.")
+htf_smt_line_style_input = input.string('Solid', 'SMT Style / Width', options = ['Solid', 'Dashed', 'Dotted'], inline = 'HTF_SMT_STYLE', group = HTF_SMT_GROUP, active = pane1Input and htf_smt_show)
+htf_smt_line_width = input.int(1, '', minval = 1, maxval = 5, inline = 'HTF_SMT_STYLE', group = HTF_SMT_GROUP, active = pane1Input and htf_smt_show)
+htf_smt_line_style = htf_smt_line_style_input == 'Dashed' ? line.style_dashed : htf_smt_line_style_input == 'Dotted' ? line.style_dotted : line.style_solid
+
+get_style(s) =>
+    switch s
+        "Dashed" => line.style_dashed
+        "Dotted" => line.style_dotted
+        => line.style_solid
+
+const string TRUE_OPENS_GROUP = "True Opens"
+bool trueOpensInput = input.bool(true, "Enable True Opens", group=TRUE_OPENS_GROUP)
+grp_tz    = TRUE_OPENS_GROUP
+tz_choice = input.string("New York (UTC-5/-4)", "Timezone",
+     options = ["New York (UTC-5/-4)", "UTC-5 (Fixed)", "UTC-4 (Fixed)", "Chart Time"],
+     group   = grp_tz,
+     tooltip = "New York follows DST automatically. UTC-5 and UTC-4 are fixed offsets. Chart Time uses the symbol exchange timezone.")
+TZ = tz_choice == "UTC-5 (Fixed)" ? "UTC-5" :
+     tz_choice == "UTC-4 (Fixed)" ? "UTC-4" :
+     tz_choice == "Chart Time"    ? syminfo.timezone :
+     "America/New_York"
+
+const string TRUE_OPEN_LEVELS_GROUP = "True Opens · Levels"
+bool showTQO = input.bool(true, "TQO", group=TRUE_OPEN_LEVELS_GROUP, inline="TQORow")
+color colorTQO = input.color(#0039ff, "", group=TRUE_OPEN_LEVELS_GROUP, inline="TQORow", active=showTQO)
+string styleTQO = input.string("Dashed", "", options=["Solid", "Dashed", "Dotted"], group=TRUE_OPEN_LEVELS_GROUP, inline="TQORow", active=showTQO)
+int histTQO = input.int(4, "", minval=0, maxval=50, group=TRUE_OPEN_LEVELS_GROUP, inline="TQORow", active=showTQO, tooltip="1H–1W, inclusive. Color, style and number of quarters to keep.")
+
+bool showTWO = input.bool(true, "TWO", group=TRUE_OPEN_LEVELS_GROUP, inline="TWORow")
+color colorTWO = input.color(#464646, "", group=TRUE_OPEN_LEVELS_GROUP, inline="TWORow", active=showTWO)
+string styleTWO = input.string("Dotted", "", options=["Solid", "Dashed", "Dotted"], group=TRUE_OPEN_LEVELS_GROUP, inline="TWORow", active=showTWO)
+int histTWO = input.int(4, "", minval=0, maxval=50, group=TRUE_OPEN_LEVELS_GROUP, inline="TWORow", active=showTWO, tooltip="15m–1H, inclusive. Color, style and number of weeks to keep.")
+
+bool showTDO = input.bool(true, "TDO", group=TRUE_OPEN_LEVELS_GROUP, inline="TDORow")
+color colorTDO = input.color(#0039ff, "", group=TRUE_OPEN_LEVELS_GROUP, inline="TDORow", active=showTDO)
+string styleTDO = input.string("Dotted", "", options=["Solid", "Dashed", "Dotted"], group=TRUE_OPEN_LEVELS_GROUP, inline="TDORow", active=showTDO)
+int histTDO = input.int(4, "", minval=0, maxval=50, group=TRUE_OPEN_LEVELS_GROUP, inline="TDORow", active=showTDO, tooltip="5m–30m, inclusive. Color, style and number of days to keep.")
+
+bool showTSO = input.bool(true, "TSO", group=TRUE_OPEN_LEVELS_GROUP, inline="TSORow")
+color colorTSO = input.color(#464646, "", group=TRUE_OPEN_LEVELS_GROUP, inline="TSORow", active=showTSO)
+string styleTSO = input.string("Dotted", "", options=["Solid", "Dashed", "Dotted"], group=TRUE_OPEN_LEVELS_GROUP, inline="TSORow", active=showTSO)
+int histTSO = input.int(10, "", minval=0, maxval=50, group=TRUE_OPEN_LEVELS_GROUP, inline="TSORow", active=showTSO, tooltip="1m–5m, inclusive. Color, style and number of cycles to keep.")
+
+bool showTMSO = input.bool(true, "TMSO", group=TRUE_OPEN_LEVELS_GROUP, inline="TMSORow")
+color colorTMSO = input.color(#9c9c9c, "", group=TRUE_OPEN_LEVELS_GROUP, inline="TMSORow", active=showTMSO)
+string styleTMSO = input.string("Dotted", "", options=["Solid", "Dashed", "Dotted"], group=TRUE_OPEN_LEVELS_GROUP, inline="TMSORow", active=showTMSO)
+int histTMSO = input.int(20, "", minval=0, maxval=50, group=TRUE_OPEN_LEVELS_GROUP, inline="TMSORow", active=showTMSO, tooltip="1s–1m, inclusive. Color, style and number of cycles to keep.")
+
+bool showTNSO = input.bool(true, "TNSO", group=TRUE_OPEN_LEVELS_GROUP, inline="TNSORow")
+color colorTNSO = input.color(#9c9c9c, "", group=TRUE_OPEN_LEVELS_GROUP, inline="TNSORow", active=showTNSO)
+string styleTNSO = input.string("Dotted", "", options=["Solid", "Dashed", "Dotted"], group=TRUE_OPEN_LEVELS_GROUP, inline="TNSORow", active=showTNSO)
+int histTNSO = input.int(20, "", minval=0, maxval=50, group=TRUE_OPEN_LEVELS_GROUP, inline="TNSORow", active=showTNSO, tooltip="1s–30s, inclusive. Color, style and number of cycles to keep.")
+
+grp_dash = "True Opens · Price Status"
+showDash = input.bool(true,      "Show Dashboard",      group=grp_dash)
+dashVPos = input.string("top",   "Position",   options=["top","middle","bottom"], group=grp_dash, inline="StatusPosition")
+dashHPos = input.string("right", "", options=["left","center","right"],  group=grp_dash, inline="StatusPosition")
+dashSize = input.string("small", "Text Size",           options=["tiny","small","normal","large"], group=grp_dash)
+
+grp_stamp = "True Opens · Chart Stamp"
+showTitle    = input.bool(true,           "Show Title",    group=grp_stamp)
+showSubtitle = input.bool(true,           "Show Subtitle", group=grp_stamp)
+titleStr     = input.string("「 ɢxᴠ ᴘᴏ3 x. ǫᴛ 」",  "Title Text",    group=grp_stamp)
+subtitleStr  = input.string("— 𝑀𝑜𝑟𝑠 𝑣𝑖𝑡𝑎𝑒 𝑖𝑛𝑖𝑡𝑖𝑢𝑚.", group=grp_stamp)
+
+grp_sym = "True Opens · Chart Stamp"
+showTicker    = input.bool(true, "Show Ticker",    group=grp_sym)
+showTimeframe = input.bool(true, "Show Timeframe", group=grp_sym)
+showDate      = input.bool(true, "Show Date",      group=grp_sym)
+
+grp_spos = "True Opens · Chart Stamp"
+vPos        = input.string("bottom", "Position",   options=["top","middle","bottom"], group=grp_spos, inline="StampPosition")
+hPos        = input.string("center",  "", options=["left","center","right"],  group=grp_spos, inline="StampPosition")
+
+grp_ssz = "True Opens · Chart Stamp"
+tableWidth  = input.int(0, "Width / Height",  minval=0, maxval=100, group=grp_ssz, inline="StampSize")
+tableHeight = input.int(0, "", minval=0, maxval=100, group=grp_ssz, inline="StampSize")
+
+grp_sst = "True Opens · Chart Stamp"
+c_title    = input.color(#464646,                "Title Color / Size",    group=grp_sst, inline="StampTitle")
+s_title    = input.string("small", "",     options=["tiny","small","normal","large","huge","auto"], group=grp_sst, inline="StampTitle")
+c_subtitle = input.color(#464646, "Subtitle Color / Size", group=grp_sst, inline="StampSubtitle")
+s_subtitle = input.string("small", "",  options=["tiny","small","normal","large","huge","auto"], group=grp_sst, inline="StampSubtitle")
+c_symbol   = input.color(#636363, "Symbol Color / Size",   group=grp_sst, inline="StampSymbol")
+s_symbol   = input.string("normal", "",    options=["tiny","small","normal","large","huge","auto"], group=grp_sst, inline="StampSymbol")
+
+
+// Calendar construction preserves NY ownership through DST and calendar rollover.
+nyBoundary(int stamp, int dayOffset, int clockHour, int clockMinute = 0) =>
+    timestamp(NY_ZONE, year(stamp, NY_ZONE), month(stamp, NY_ZONE), dayofmonth(stamp, NY_ZONE) + dayOffset, clockHour, clockMinute)
+
+eveningDay(int stamp) =>
+    nyBoundary(stamp, hour(stamp, NY_ZONE) < 18 ? -1 : 0, 18)
+
+lineStyle(string value) =>
+    value == "Solid" ? line.style_solid : value == "Dashed" ? line.style_dashed : line.style_dotted
+
+float chartSeconds = timeframe.isticks ? na : timeframe.in_seconds(timeframe.main_period)
+bool isSessionChart = chartSeconds >= 60 and chartSeconds < 300
+bool useChartMinute = chartSeconds == 60 and chart.is_standard and not showPreviousSessionSmtInput
+
+bool activeTQO = chartSeconds >= 3600 and chartSeconds <= 604800
+bool activeTWO = chartSeconds >= 900 and chartSeconds <= 3600
+bool activeTDO = chartSeconds >= 300 and chartSeconds <= 1800
+bool activeTSO = chartSeconds >= 60 and chartSeconds <= 300
+bool activeTMSO = chartSeconds >= 1 and chartSeconds <= 60
+bool activeTNSO = chartSeconds >= 1 and chartSeconds <= 30
+
+// The SMT display clock tracks the last observed Q2 open, including session gaps.
+smtSessionOpenPacket() =>
+    var int ownerStart = na
+    var int nextQ2 = na
+    if na(nextQ2) or time >= nextQ2
+        int nyMinute = hour(time, NY_ZONE) * 60 + minute(time, NY_ZONE)
+        if nyMinute >= 1170 and nyMinute < 1320
+            ownerStart := nyBoundary(time, 0, 19, 30)
+            nextQ2 := nyBoundary(time, 1, 1, 30)
+        else if nyMinute >= 60 and nyMinute < 300
+            int londonOpen = nyBoundary(time, 0, 1, 30)
+            if time >= londonOpen
+                ownerStart := londonOpen
+                nextQ2 := nyBoundary(time, 0, 7, 30)
+        else if nyMinute >= 450 and nyMinute < 600
+            ownerStart := nyBoundary(time, 0, 7, 30)
+            nextQ2 := nyBoundary(time, 0, 13, 30)
+        else if nyMinute >= 810 and nyMinute < 960
+            ownerStart := nyBoundary(time, 0, 13, 30)
+            nextQ2 := nyBoundary(time, 0, 19, 30)
+    ownerStart
+
+int smtSessionOpen = na
+if isSessionChart and (smtHtfInput or smtMtfInput or smtLtfInput or (pane1Input and htf_smt_show))
+    int localStart = useChartMinute ? smtSessionOpenPacket() : na
+    smtSessionOpen := useChartMinute and not na(localStart) ? localStart :
+         (not useChartMinute or barstate.islast or barstate.islastconfirmedhistory ?
+          request.security(syminfo.tickerid, "1", smtSessionOpenPacket(), lookahead=barmerge.lookahead_off) : localStart)
+
+type HtfCandle
+    float o = na
+    float h = na
+    float l = na
+    float c = na
+    int ot = na
+    int ct = na
+    int openBar = na
+    float chartOpen = na
+    int highTime = na
+    int lowTime = na
+    int highBar = na
+    int lowBar = na
+    int priorHighSweepBar = na
+    int priorLowSweepBar = na
+    int priorHighSweepTime = na
+    int priorLowSweepTime = na
+    float priorHighSweepAtr = na
+    float priorLowSweepAtr = na
+    int serial = 0
+    int left = na
+    int right = na
+    int wickX = na
+    float bodyTop = na
+    float bodyBottom = na
+
+type SweepEvent
+    bool highSide
+    bool secondary
+    bool swing
+    float level
+    int originTime
+    int c2Open
+    int c2Serial
+    int originBar
+    int sweepBar
+    int sweepTime
+    int structureBars
+    float sweepAtr
+    string recencyKey
+    bool paneDisplayed = false
+    int originSerial = na
+    bool c3Closure = false
+
+type PaneSweepLabel
+    SweepEvent event
+    int tip
+    int crossover
+
+type SourceState
+    array<HtfCandle> candles
+    array<SweepEvent> sweeps
+    int serial = -1
+    bool sweepHistoryReady = false
+    bool openLineReady = false
+
+type PaneDrawings
+    array<box> boxes
+    array<line> lines
+    array<label> labels
+    int usedBoxes = 0
+    int usedLines = 0
+    int usedLabels = 0
+
+
+// Companion candles share the main pane's opening keys (including 22.5m).
+// Ordinary state is updated every execution so realtime rollback can reapply it.
+type PaneSmtCandle
+    float h
+    float l
+    int ot
+
+paneSmtSync(array<PaneSmtCandle> candles, bool enabled, float sourceHigh, float sourceLow, int mainOpen, int keep) =>
+    if enabled and not na(mainOpen) and not na(sourceHigh) and not na(sourceLow)
+        if array.size(candles) == 0 or array.first(candles).ot != mainOpen
+            array.unshift(candles, PaneSmtCandle.new(sourceHigh, sourceLow, mainOpen))
+            while array.size(candles) > keep
+                array.pop(candles)
+        else
+            PaneSmtCandle active = array.first(candles)
+            active.h := math.max(active.h, sourceHigh)
+            active.l := math.min(active.l, sourceLow)
+    else
+        array.clear(candles)
+    0
+
+paneSmtFind(array<PaneSmtCandle> candles, int opened) =>
+    int found = -1
+    for [i, candle] in candles
+        if candle.ot == opened
+            found := i
+            break
+    found
+
+paneSmtDivergence(float h, float l, float previousHigh, float previousLow, float pairHigh, float pairLow, float pairPreviousHigh, float pairPreviousLow, bool inverse) =>
+    float ph = inverse ? -pairLow : pairHigh
+    float pl = inverse ? -pairHigh : pairLow
+    float pph = inverse ? -pairPreviousLow : pairPreviousHigh
+    float ppl = inverse ? -pairPreviousHigh : pairPreviousLow
+    bool bull = (l < previousLow and pl > ppl) or (l > previousLow and pl < ppl)
+    bool bear = (h > previousHigh and ph < pph) or (h < previousHigh and ph > pph)
+    [bull, bear]
+
+paneSmtPair(HtfCandle candle, HtfCandle previous, array<PaneSmtCandle> pairs, bool inverse) =>
+    bool bull = false
+    bool bear = false
+    int currentIndex = paneSmtFind(pairs, candle.ot)
+    int previousIndex = paneSmtFind(pairs, previous.ot)
+    if currentIndex >= 0 and previousIndex >= 0
+        PaneSmtCandle currentPair = array.get(pairs, currentIndex)
+        PaneSmtCandle previousPair = array.get(pairs, previousIndex)
+        [bullMatch, bearMatch] = paneSmtDivergence(candle.h, candle.l, previous.h, previous.l, currentPair.h, currentPair.l, previousPair.h, previousPair.l, inverse)
+        bull := bullMatch
+        bear := bearMatch
+    [bull, bear]
+
+pane_timeframe(float seconds) =>
+    switch
+        timeframe.isticks or seconds < 300 => "30"
+        seconds < 900 => "90"
+        seconds < 3600 => "180"
+        seconds <= 10800 => "360"
+        seconds < timeframe.in_seconds("1D") => "1D"
+        seconds < timeframe.in_seconds("1W") => "1W"
+        seconds < timeframe.in_seconds("1M") => "1M"
+        seconds < timeframe.in_seconds("3M") => "3M"
+        seconds < timeframe.in_seconds("12M") => "12M"
+        => ""
+
+timeframeLabel(string tf) =>
+    switch tf
+        "30" => "30m"
+        "90" => "90m"
+        "180" => "3H"
+        "360" => "6H"
+        => tf
+
+isBullish(float c, float o, float h, float l) =>
+    c == o ? math.abs(o - h) < math.abs(o - l) : c > o
+
+remainingTime(int closeTime, int nowTime) =>
+    int secondsLeft = na(closeTime) ? na : int(math.max(0, (closeTime - nowTime) / 1000))
+    if na(secondsLeft)
+        ""
+    else
+        int days = int(math.floor(secondsLeft / 86400))
+        int hours = int(secondsLeft / 3600) % 24
+        int minutes = int(secondsLeft / 60) % 60
+        string out = str.tostring(secondsLeft % 60, "00")
+        if minutes > 0 or hours > 0 or days > 0
+            out := str.tostring(minutes, "00") + ":" + out
+        if hours > 0 or days > 0
+            out := str.tostring(hours, "00") + ":" + out
+        if days > 0
+            out := str.tostring(days) + "D " + out
+        "(" + out + ")"
+
+method beginFrame(PaneDrawings pool) =>
+    pool.usedBoxes := 0
+    pool.usedLines := 0
+    pool.usedLabels := 0
+    0
+
+method finishFrame(PaneDrawings pool) =>
+    while array.size(pool.boxes) > pool.usedBoxes
+        box.delete(array.pop(pool.boxes))
+    while array.size(pool.lines) > pool.usedLines
+        line.delete(array.pop(pool.lines))
+    while array.size(pool.labels) > pool.usedLabels
+        label.delete(array.pop(pool.labels))
+    0
+
+drawBox(PaneDrawings pool, int left, float top, int right, float bottom, color borderColor, color bodyColor, bool onChart = false) =>
+    if pool.usedBoxes == array.size(pool.boxes)
+        array.push(pool.boxes, box.new(left, top, right, bottom, xloc = onChart ? xloc.bar_time : xloc.bar_index,
+             border_color = borderColor, border_width = 1, bgcolor = bodyColor))
+    else
+        box id = array.get(pool.boxes, pool.usedBoxes)
+        box.set_lefttop(id, left, top)
+        box.set_rightbottom(id, right, bottom)
+        box.set_border_color(id, borderColor)
+        box.set_bgcolor(id, bodyColor)
+    pool.usedBoxes += 1
+    0
+
+drawLine(PaneDrawings pool, int x1, float y1, int x2, float y2, color lineColor, string lineStyle, int lineWidth, bool onChart = false) =>
+    if pool.usedLines == array.size(pool.lines)
+        array.push(pool.lines, line.new(x1, y1, x2, y2, xloc = onChart ? xloc.bar_time : xloc.bar_index,
+             color = lineColor, style = lineStyle, width = lineWidth))
+    else
+        line id = array.get(pool.lines, pool.usedLines)
+        // Each pool has a fixed coordinate mode for its entire lifetime.
+        line.set_xy1(id, x1, y1)
+        line.set_xy2(id, x2, y2)
+        line.set_color(id, lineColor)
+        line.set_style(id, lineStyle)
+        line.set_width(id, lineWidth)
+    pool.usedLines += 1
+    0
+
+drawLabel(PaneDrawings pool, int x, float y, string textValue, color textColor, string textSize, bool onChart = false, bool rightward = false, string anchorStyle = label.style_label_down) =>
+    if pool.usedLabels == array.size(pool.labels)
+        array.push(pool.labels, label.new(x, y, textValue, xloc = onChart ? xloc.bar_time : xloc.bar_index,
+             yloc = yloc.price, color = #FFFFFF00, style = anchorStyle,
+             textcolor = textColor, size = textSize, textalign = rightward ? text.align_left : text.align_center))
+    else
+        label id = array.get(pool.labels, pool.usedLabels)
+        label.set_xy(id, x, y)
+        label.set_style(id, anchorStyle)
+        label.set_textalign(id, rightward ? text.align_left : text.align_center)
+        label.set_text(id, textValue)
+        label.set_textcolor(id, textColor)
+        label.set_size(id, textSize)
+    pool.usedLabels += 1
+    0
+
+smtPivotInWindow(int pivotTime, int windowStart, int windowEnd) =>
+    not na(pivotTime) and not na(windowStart) and pivotTime >= windowStart and (na(windowEnd) or pivotTime < windowEnd)
+
+nextSmtSessionOpen(int opened) =>
+    int nextOpened = na
+    if not na(opened)
+        int openingHour = hour(opened, NY_ZONE)
+        bool nextDay = openingHour == 19
+        nextOpened := nyBoundary(opened, nextDay ? 1 : 0, nextDay ? 1 : openingHour + 6, 30)
+    nextOpened
+
+// Track the prior observed owner, but use the scheduled next Q2 to close
+// each window. Market gaps cannot merge multiple sessions into one window.
+var int previousSmtSessionOpen = na
+if showPreviousSessionSmtInput and isSessionChart and not na(smtSessionOpen) and not na(smtSessionOpen[1]) and smtSessionOpen != smtSessionOpen[1]
+    previousSmtSessionOpen := smtSessionOpen[1]
+
+var int observedSmtDay = na
+var int previousObservedSmtDay = na
+var int nextObservedSmtDay = na
+if showPreviousDaySmtInput and (na(nextObservedSmtDay) or time >= nextObservedSmtDay)
+    previousObservedSmtDay := observedSmtDay
+    observedSmtDay := eveningDay(time)
+    nextObservedSmtDay := nyBoundary(observedSmtDay, 1, 18)
+
+chartSmtBucket(int minutes) =>
+    minutes >= 420 ? 0 : minutes >= 120 ? 1 : 2
+
+chartSmtHistoryBucket(string selection) =>
+    selection == SMT_HISTORY_LTF ? 2 : selection == SMT_HISTORY_MTF ? 1 : 0
+
+chartSmtWindows(int currentDay) =>
+    bool sessionMode = isSessionChart
+    int currentOpen = sessionMode ? smtSessionOpen : currentDay
+    int currentEnd = sessionMode ? nextSmtSessionOpen(currentOpen) : nyBoundary(currentDay, 1, 18)
+    int previousSession = sessionMode and showPreviousSessionSmtInput ? previousSmtSessionOpen : na
+    int previousSessionEnd = nextSmtSessionOpen(previousSession)
+    int previousSessionBucket = chartSmtHistoryBucket(previousSessionSmtBucketsInput)
+    // A coarse chart candle can extend into the new day before its own next
+    // open. In that case the most recent observed day is the previous window.
+    int previousDay = showPreviousDaySmtInput ? (currentDay > observedSmtDay ? observedSmtDay : previousObservedSmtDay) : na
+    int previousDayEnd = not na(previousDay) ? nyBoundary(previousDay, 1, 18) : na
+    int previousDayBucket = chartSmtHistoryBucket(previousDaySmtBucketsInput)
+    [currentOpen, currentEnd, previousSession, previousSessionEnd, previousSessionBucket, previousDay, previousDayEnd, previousDayBucket]
+
+smtPivotVisible(int pivotTime, int bucket, int currentOpen, int currentEnd, int previousSession, int previousSessionEnd, int previousSessionBucket, int previousDay, int previousDayEnd, int previousDayBucket) =>
+    smtPivotInWindow(pivotTime, currentOpen, currentEnd) or
+         (bucket <= previousSessionBucket and smtPivotInWindow(pivotTime, previousSession, previousSessionEnd)) or
+         (bucket <= previousDayBucket and smtPivotInWindow(pivotTime, previousDay, previousDayEnd))
+
+chartSmtColor(int bucket) =>
+    bucket == 0 ? smtHtfColor : bucket == 1 ? smtMtfColor : smtLtfColor
+
+chartSmtStyle(int bucket) =>
+    lineStyle(bucket == 0 ? smtHtfStyle : bucket == 1 ? smtMtfStyle : smtLtfStyle)
+
+chartSmtCaption(int minutes, bool secondLeg, string pairCaption) =>
+    string heading = minutes == 1440 ? "1D" : minutes % 60 == 0 ? str.tostring(int(minutes / 60)) + "H" : str.tostring(minutes) + "m"
+    if chartSmtLabelModeInput == "Show Bucket type"
+        int bucket = chartSmtBucket(minutes)
+        heading := bucket == 0 ? "HTF" : bucket == 1 ? "MTF" : "LTF"
+    heading + (secondLeg ? " SS-SMT\n" : "\n") + pairCaption
+
+// Equinox's strict endpoint invalidation: equal retests remain valid. One
+// newest-to-oldest pass carries the newer extremes instead of rescanning them.
+renderPaneSmt(array<HtfCandle> candles, array<PaneSmtCandle> pair1, array<PaneSmtCandle> pair2, bool inverse1, bool inverse2, string tf, PaneDrawings pool) =>
+    if htf_smt_show and array.size(candles) >= 2
+        bool sessionMode = isSessionChart
+        int currentDay = eveningDay(last_bar_time)
+        [currentOpen, currentEnd, previousSession, previousSessionEnd, previousSessionBucket, previousDay, previousDayEnd, previousDayBucket] = chartSmtWindows(currentDay)
+        int bucket = sessionMode ? chartSmtBucket(int(str.tonumber(tf))) : 0
+        float newerHigh = na
+        float newerLow = na
+        for i = 0 to array.size(candles) - 2
+            HtfCandle candle = array.get(candles, i)
+            HtfCandle previous = array.get(candles, i + 1)
+            [bull1, bear1] = paneSmtPair(candle, previous, pair1, inverse1)
+            [bull2, bear2] = paneSmtPair(candle, previous, pair2, inverse2)
+            if (bear1 or bear2) and (na(newerHigh) or newerHigh <= candle.h) and (not sessionMode or smtPivotVisible(candle.highTime, bucket, currentOpen, currentEnd, previousSession, previousSessionEnd, previousSessionBucket, previousDay, previousDayEnd, previousDayBucket))
+                drawLine(pool, previous.wickX, previous.h, candle.wickX, candle.h, htf_smt_bear_color, htf_smt_line_style, htf_smt_line_width)
+            if (bull1 or bull2) and (na(newerLow) or newerLow >= candle.l) and (not sessionMode or smtPivotVisible(candle.lowTime, bucket, currentOpen, currentEnd, previousSession, previousSessionEnd, previousSessionBucket, previousDay, previousDayEnd, previousDayBucket))
+                drawLine(pool, previous.wickX, previous.l, candle.wickX, candle.l, htf_smt_bull_color, htf_smt_line_style, htf_smt_line_width)
+            newerHigh := na(newerHigh) ? candle.h : math.max(newerHigh, candle.h)
+            newerLow := na(newerLow) ? candle.l : math.min(newerLow, candle.l)
+    0
+
+positionPane(array<HtfCandle> candles, int requestedOffset, int width) =>
+    int count = array.size(candles)
+    if count > 0
+        int startX = bar_index + requestedOffset
+        int stride = width + CANDLE_GAP
+        int halfWidth = int(width / 2)
+        for [i, candle] in candles
+            candle.left := startX + stride * (count - i - 1)
+            candle.right := candle.left + width
+            candle.wickX := candle.left + halfWidth
+            candle.bodyTop := math.max(candle.o, candle.c)
+            candle.bodyBottom := math.min(candle.o, candle.c)
+    0
+
+drawCandles(array<HtfCandle> candles, PaneDrawings pool) =>
+    for candle in candles
+        bool bullish = isBullish(candle.c, candle.o, candle.h, candle.l)
+        color wickColor = bullish ? bullWickColorInput : bearWickColorInput
+        drawBox(pool, candle.left, candle.bodyTop, candle.right, candle.bodyBottom,
+             bullish ? bullBorderColorInput : bearBorderColorInput, bullish ? bullBodyColorInput : bearBodyColorInput)
+        drawLine(pool, candle.wickX, candle.h, candle.wickX, candle.bodyTop, wickColor, line.style_solid, 1)
+        drawLine(pool, candle.wickX, candle.bodyBottom, candle.wickX, candle.l, wickColor, line.style_solid, 1)
+    0
+
+drawPaneLabel(array<HtfCandle> candles, string tfLabel, string timerText, PaneDrawings pool) =>
+    // Caller guarantees displayed candles and at least one enabled pane label.
+    float top = na
+    float bottom = na
+    for candle in candles
+        top := na(top) ? candle.h : math.max(top, candle.h)
+        bottom := na(bottom) ? candle.l : math.min(bottom, candle.l)
+    int x = int(math.round(math.avg(array.first(candles).wickX, array.last(candles).wickX)))
+    float y = top + (not na(top) and not na(bottom) ? math.max(math.abs(top - bottom) * 0.06, syminfo.mintick * 12.0) : syminfo.mintick * 12.0)
+    bool hasTimer = str.length(timerText) > 0
+    if htfLabelShowInput
+        drawLabel(pool, x, y, tfLabel + (htfTimerShowInput and hasTimer ? "\n" : ""), htfLabelColorInput, htfLabelSizeInput)
+    if htfTimerShowInput and hasTimer
+        drawLabel(pool, x, y, timerText, htfTimerColorInput, htfTimerSizeInput)
+    0
+
+levelBreached(HtfCandle candle, HtfCandle source, bool highSide) =>
+    highSide ? candle.h > source.h : candle.l < source.l
+
+sweepReclaimed(float level, float sourceClose, bool highSide) =>
+    highSide ? sourceClose < level : sourceClose > level
+
+sweepInvalidClose(float level, float sourceClose, bool highSide) =>
+    highSide ? sourceClose > level : sourceClose < level
+
+sweepValid(HtfCandle c1, HtfCandle c2, bool highSide) =>
+    float level = highSide ? c1.h : c1.l
+    levelBreached(c2, c1, highSide) and sweepReclaimed(level, c2.c, highSide)
+
+eventFromCandles(HtfCandle c1, HtfCandle c2, bool highSide, bool secondary, bool swing = false, int pivotSweepBar = na, float pivotSweepAtr = na, int pivotSweepTime = na) =>
+    int originBar = highSide ? c1.highBar : c1.lowBar
+    int sweepBar = swing ? pivotSweepBar : highSide ? c2.priorHighSweepBar : c2.priorLowSweepBar
+    int sweepTime = swing ? pivotSweepTime : highSide ? c2.priorHighSweepTime : c2.priorLowSweepTime
+    float sweepAtr = swing ? pivotSweepAtr : highSide ? c2.priorHighSweepAtr : c2.priorLowSweepAtr
+    int structureBars = not na(originBar) and not na(sweepBar) and sweepBar > originBar ? sweepBar - originBar - 1 : na
+    // Zero-padded integer components preserve exact lexicographic ordering;
+    // no floating-point packing or insertion into parallel arrays is needed.
+    string priorityKey = str.tostring(nz(structureBars), "0000000000") + ":" + str.tostring(nz(sweepBar), "0000000000") +
+         ":" + (secondary ? "0" : "1") + ":" + str.tostring(c2.ot, "0000000000000") + ":" + (swing ? "1" : "0")
+    string recencyKey = str.tostring(c2.ot, "0000000000000") + ":" + priorityKey
+    SweepEvent.new(highSide, secondary, swing, highSide ? c1.h : c1.l,
+         highSide ? c1.highTime : c1.lowTime, c2.ot, c2.serial,
+         originBar, sweepBar, sweepTime, structureBars, sweepAtr, recencyKey, originSerial = c1.serial)
+
+eventInvalidated(SweepEvent event, HtfCandle candle) =>
+    candle.serial > event.c2Serial + (event.c3Closure ? 1 : 0) and sweepInvalidClose(event.level, candle.c, event.highSide)
+
+// Only the immediate C3 can rescue a failed C2. Its close has to cross
+// C1's open in the reclaim direction. C1 high/low remains the swept level.
+c3SweepValid(HtfCandle c1, HtfCandle c2, HtfCandle c3, bool highSide) =>
+    levelBreached(c2, c1, highSide) and not sweepValid(c1, c2, highSide) and sweepReclaimed(c1.o, c3.c, highSide)
+
+addC3Sweeps(array<SweepEvent> output, array<HtfCandle> candles, bool secondary, int newest = 0) =>
+    if c3ClosureInput and array.size(candles) > newest + 2
+        HtfCandle c3 = array.get(candles, newest)
+        HtfCandle c2 = array.get(candles, newest + 1)
+        HtfCandle c1 = array.get(candles, newest + 2)
+        if c3SweepValid(c1, c2, c3, true)
+            SweepEvent recovered = eventFromCandles(c1, c2, true, secondary)
+            recovered.c3Closure := true
+            array.unshift(output, recovered)
+        if c3SweepValid(c1, c2, c3, false)
+            SweepEvent recovered = eventFromCandles(c1, c2, false, secondary)
+            recovered.c3Closure := true
+            array.unshift(output, recovered)
+    0
+
+processClosedSource(SourceState state, int retainedCandles, int newest = 0) =>
+    HtfCandle c2 = array.get(state.candles, newest)
+    int firstRetainedSerial = c2.serial + 2 - retainedCandles
+    int eventIndex = array.size(state.sweeps) - 1
+    while eventIndex >= 0
+        SweepEvent event = array.get(state.sweeps, eventIndex)
+        if event.originSerial < firstRetainedSerial or eventInvalidated(event, c2)
+            array.remove(state.sweeps, eventIndex)
+        eventIndex -= 1
+    int survivors = array.size(state.sweeps)
+    if array.size(state.candles) > newest + 1
+        HtfCandle c1 = array.get(state.candles, newest + 1)
+        if sweepValid(c1, c2, true)
+            array.unshift(state.sweeps, eventFromCandles(c1, c2, true, false))
+        if sweepValid(c1, c2, false)
+            array.unshift(state.sweeps, eventFromCandles(c1, c2, false, false))
+    addC3Sweeps(state.sweeps, state.candles, false, newest)
+    if array.size(state.sweeps) != survivors
+        // Each retained origin contributes at most one sweep per side.
+        array.sort(state.sweeps, order.descending, sort_field = "recencyKey")
+    0
+
+setSourcePrices(HtfCandle candle, float sourceOpen, float sourceHigh, float sourceLow, float sourceClose, int sourceEnd) =>
+    // Chart extrema must match the actual requested source prices. Never move
+    // an anchor to the source open just because exact chart data is unavailable.
+    if candle.h != sourceHigh
+        candle.highTime := na
+        candle.highBar := na
+    if candle.l != sourceLow
+        candle.lowTime := na
+        candle.lowBar := na
+    candle.o := sourceOpen
+    candle.h := sourceHigh
+    candle.l := sourceLow
+    candle.c := sourceClose
+    candle.ct := sourceEnd
+    0
+
+fetchSource(SourceState state, int keep, string tf, float chartAtr) =>
+    array<HtfCandle> candles = state.candles
+    HtfCandle active = array.size(candles) > 0 ? array.first(candles) : na
+    // On a standard historical minute, containment in the observed native
+    // interval proves that this bar still belongs to the current candle.
+    bool sameNativeCandle = chartSeconds == 60 and chart.is_standard and barstate.ishistory and
+         not na(active) and time >= active.ot and time < active.ct and time_close <= active.ct
+    int sourceTime = sameNativeCandle ? active.ot : timeframe.isticks ? na : time(tf)
+    int sourceEnd = na
+    bool rollover = not na(sourceTime) and (na(active) or active.ot != sourceTime)
+    float liveOpen = na
+    float liveHigh = na
+    float liveLow = na
+    int liveEnd = na
+    if timeframe.isticks or (rollover and not na(active)) or barstate.isrealtime or barstate.islastconfirmedhistory or (htfOpenShowInput and barstate.islast)
+        [co, ch, cl, cc, ct, ce, lo, lh, ll, lt, le] = request.security(syminfo.tickerid, tf,
+             [open[1], high[1], low[1], close[1], time[1], time_close[1], open, high, low, time, time_close], lookahead = barmerge.lookahead_on)
+        if timeframe.isticks
+            sourceTime := lt
+            sourceEnd := le
+            rollover := not na(sourceTime) and (na(active) or active.ot != sourceTime)
+        if rollover and not na(active)
+            if active.ot == ct and not na(co)
+                setSourcePrices(active, co, ch, cl, cc, ce)
+                if htfSweepsShowInput and state.sweepHistoryReady
+                    processClosedSource(state, keep)
+            else
+                // A missing closed packet cannot validate or consume sweeps.
+                array.clear(candles)
+                array.clear(state.sweeps)
+        if (barstate.isrealtime or (htfOpenShowInput and barstate.islast)) and lt == sourceTime and not na(lo)
+            liveOpen := lo
+            liveHigh := lh
+            liveLow := ll
+            liveEnd := le
+
+    if na(sourceTime)
+        if not na(active)
+            array.clear(candles)
+            array.clear(state.sweeps)
+            state.serial := -1
+    else
+        // On historical time bars, a native candle's close timestamp is
+        // fixed while its opening key stays the same.
+        bool refreshEnd = rollover or barstate.isrealtime or not chart.is_standard or na(active.ct)
+        if not timeframe.isticks and refreshEnd
+            sourceEnd := time_close(tf)
+        if rollover
+            state.serial += 1
+            active := HtfCandle.new(o = open, h = high, l = low, c = close,
+                 ot = sourceTime, ct = sourceEnd, highTime = time, lowTime = time, highBar = bar_index, lowBar = bar_index,
+                 serial = state.serial)
+            if htfOpenShowInput and time == sourceTime
+                active.openBar := bar_index
+                active.chartOpen := open
+            array.unshift(candles, active)
+            if array.size(candles) > keep
+                array.pop(candles)
+        else
+            if high > active.h or (high == active.h and na(active.highTime))
+                active.highTime := time
+                active.highBar := bar_index
+            if low < active.l or (low == active.l and na(active.lowTime))
+                active.lowTime := time
+                active.lowBar := bar_index
+            active.h := math.max(active.h, high)
+            active.l := math.min(active.l, low)
+            active.c := close
+            if timeframe.isticks or refreshEnd
+                active.ct := sourceEnd
+        if barstate.isrealtime
+            if not na(liveOpen)
+                // Native extrema supplement the current chart tick.
+                setSourcePrices(active, liveOpen, math.max(active.h, nz(liveHigh, active.h)), math.min(active.l, nz(liveLow, active.l)), close, liveEnd)
+            active.h := math.max(active.h, close)
+            active.l := math.min(active.l, close)
+            if high == active.h and na(active.highTime)
+                active.highTime := time
+                active.highBar := bar_index
+            if low == active.l and na(active.lowTime)
+                active.lowTime := time
+                active.lowBar := bar_index
+        // Record the first chart-bar breach even if the live packet already
+        // supplied a more extreme wick.
+        if htfSweepsShowInput and (na(active.priorHighSweepBar) or na(active.priorLowSweepBar)) and array.size(candles) >= 2
+            HtfCandle c1 = array.get(candles, 1)
+            if na(active.priorHighSweepBar) and high > c1.h
+                active.priorHighSweepBar := bar_index
+                active.priorHighSweepTime := time
+                active.priorHighSweepAtr := chartAtr
+            if na(active.priorLowSweepBar) and low < c1.l
+                active.priorLowSweepBar := bar_index
+                active.priorLowSweepTime := time
+                active.priorLowSweepAtr := chartAtr
+    // A chart candle spanning the HTF boundary cannot supply its opening tick.
+    if htfOpenShowInput and barstate.islast
+        state.openLineReady := not na(sourceTime) and not na(active) and not na(active.openBar) and
+             not na(liveOpen) and active.chartOpen == liveOpen and active.o == liveOpen
+
+    // Earlier candles cannot contribute an origin to the final retained pane.
+    // Replay the same close transitions in order once, before drawings consume
+    // the history. Realtime then continues from that state incrementally.
+    if htfSweepsShowInput and not state.sweepHistoryReady and (barstate.islastconfirmedhistory or barstate.islast)
+        int oldestClosingPair = array.size(candles) - 2
+        if oldestClosingPair >= 1
+            for i = oldestClosingPair to 1
+                processClosedSource(state, keep, i)
+        state.sweepHistoryReady := true
+
+    0
+
+collectPreviews(SourceState state, bool enabled, bool secondary) =>
+    array<SweepEvent> previews = array.new<SweepEvent>()
+    if enabled and array.size(state.candles) >= 2
+        HtfCandle active = array.get(state.candles, 0)
+        HtfCandle c1 = array.get(state.candles, 1)
+        if sweepValid(c1, active, true)
+            array.push(previews, eventFromCandles(c1, active, true, secondary))
+        if sweepValid(c1, active, false)
+            array.push(previews, eventFromCandles(c1, active, false, secondary))
+        // A time-based chart bar ending exactly at the native close may
+        // show the confirmed recovery immediately. The next source packet
+        // commits it using authoritative closed OHLC.
+        if barstate.isconfirmed and not na(active.ct) and time_close == active.ct
+            addC3Sweeps(previews, state.candles, secondary)
+    previews
+
+hasSweepStructure(SweepEvent event) =>
+    bool nativeStructure = not event.secondary and not na(event.originSerial) and event.c2Serial > event.originSerial
+    bool chartStructure = not na(event.originTime) and not na(event.originBar) and not na(event.sweepBar) and not na(event.sweepTime) and
+         not na(event.structureBars) and not na(event.sweepAtr) and event.sweepBar > event.originBar
+    nativeStructure or chartStructure
+
+sameSweptExtremum(SweepEvent a, SweepEvent b) =>
+    a.highSide == b.highSide and not na(a.originTime) and a.originTime == b.originTime and
+     math.abs(a.level - b.level) < syminfo.mintick * 0.5 and math.abs(a.sweepBar - b.sweepBar) <= SWEEP_CLUSTER_BARS
+
+currentlyVisible(SweepEvent event, SourceState htfState, SourceState secondaryState) =>
+    SourceState source = event.secondary ? secondaryState : htfState
+    array.size(source.candles) > 0 and not eventInvalidated(event, array.get(source.candles, 0))
+
+capSweepDrawings(array<SweepEvent> candidates, array<SweepEvent> previews, SourceState htfState, SourceState secondaryState) =>
+    array<SweepEvent> ranked = candidates
+    if array.size(previews) > 0
+        ranked := array.copy(candidates)
+        array.concat(ranked, previews)
+        array.sort(ranked, order.descending, sort_field = "recencyKey")
+    array<SweepEvent> output = array.new<SweepEvent>()
+    array<int> counts = array.new<int>(2, 0)
+    // One shared cap per direction, regardless of source, swing, or confirmation.
+    for event in ranked
+        int bucket = event.highSide ? 0 : 1
+        if array.get(counts, bucket) < sweepCapInput and hasSweepStructure(event) and currentlyVisible(event, htfState, secondaryState)
+            bool duplicate = false
+            for winner in output
+                if sameSweptExtremum(event, winner)
+                    duplicate := true
+                    break
+            if not duplicate
+                array.push(output, event)
+                array.set(counts, bucket, array.get(counts, bucket) + 1)
+        if array.size(output) == sweepCapInput * 2
+            break
+    output
+
+placementEnabled(string placement, bool onChart) =>
+    placement == "On-Chart + HTF Pane" or placement == (onChart ? "On-Chart" : "HTF Pane")
+
+paneOrigin(array<HtfCandle> candles, SweepEvent event) =>
+    int x = na
+    // Native sweeps belong to HTF candles, even when chart bars cannot recover
+    // an exact source extremum timestamp. Chart projection still requires it.
+    if not event.secondary and not na(event.originSerial)
+        for candle in candles
+            if candle.serial == event.originSerial and event.level == (event.highSide ? candle.h : candle.l)
+                x := candle.wickX
+                break
+    // Use only the candles actually displayed, for both source families.
+    // A timestamp inside a candle is not enough: it must be THAT extremum.
+    if na(x) and not na(event.originTime) and not na(event.originBar)
+        for candle in candles
+            float extremePrice = event.highSide ? candle.h : candle.l
+            int extremeTime = event.highSide ? candle.highTime : candle.lowTime
+            int extremeBar = event.highSide ? candle.highBar : candle.lowBar
+            if event.level == extremePrice and event.originTime == extremeTime and event.originBar == extremeBar
+                x := candle.wickX
+                break
+    x
+
+sweepCaption(string tfLabel, bool highSide, bool swing) =>
+    tfLabel + (swing ? " Swing" : highSide ? " OHLC" : " OLHC")
+
+paneSweepPoints(array<HtfCandle> candles, SweepEvent event) =>
+    HtfCandle active = array.first(candles)
+    int stride = active.right - active.left + CANDLE_GAP
+    [active.wickX + (event.c2Serial - active.serial) * stride, active.wickX + (event.c2Serial + 2 - active.serial) * stride]
+
+displaySweeps(SourceState state, array<HtfCandle> candles) =>
+    array<SweepEvent> visible = array.new<SweepEvent>()
+    array<SweepEvent> previews = collectPreviews(state, true, false)
+    array<SweepEvent> live = array.new<SweepEvent>()
+    for phase = 0 to 1
+        array<SweepEvent> batch = phase == 0 ? state.sweeps : previews
+        for event in batch
+            event.paneDisplayed := false
+            int origin = paneOrigin(candles, event)
+            [cross, endpoint] = paneSweepPoints(candles, event)
+            if currentlyVisible(event, state, state) and not na(origin) and cross >= origin and endpoint >= cross
+                array.push(phase == 0 ? visible : live, event)
+    capSweepDrawings(visible, live, state, state)
+
+renderQualifiedSweeps(PaneDrawings pool, array<SweepEvent> events, bool onChart, string tfLabel, array<HtfCandle> paneCandles) =>
+    int lineBudget = onChart ? CHART_LINE_BUDGET : PANE_LINE_BUDGET
+    array<PaneSweepLabel> labels = array.new<PaneSweepLabel>()
+    for event in events
+        if onChart and not event.paneDisplayed
+            continue
+        if not onChart
+            event.paneDisplayed := false
+        int x1 = onChart ? event.originTime : paneOrigin(paneCandles, event)
+        if na(x1)
+            continue
+        [crossoverX, x2] = if onChart
+            [event.sweepTime, event.sweepTime]
+        else
+            paneSweepPoints(paneCandles, event)
+        if not na(crossoverX) and not na(x2) and crossoverX >= x1 and x2 >= crossoverX
+            if pool.usedLines + 1 > lineBudget
+                break
+            color sweepColor = htfSweepColorInput
+            int width = htfSweepWidthInput
+            drawLine(pool, x1, event.level, onChart ? crossoverX : x2, event.level, sweepColor, line.style_solid, width, onChart)
+            if not onChart
+                event.paneDisplayed := true
+            if not onChart and sweepLabelsShowInput
+                array.push(labels, PaneSweepLabel.new(event, x2, crossoverX))
+    // Only successfully rendered pane lines can suppress a label. Compare C2
+    // projections within two pane candle strides; keep every sweep line intact.
+    if array.size(labels) > 0
+        HtfCandle candle = array.get(paneCandles, 0)
+        int distance = 2 * (candle.right - candle.left + CANDLE_GAP)
+        for [i, candidate] in labels
+            bool hidden = false
+            for [j, other] in labels
+                if i != j and candidate.event.highSide == other.event.highSide and math.abs(candidate.crossover - other.crossover) <= distance
+                    bool moreExtreme = candidate.event.highSide ? other.event.level > candidate.event.level : other.event.level < candidate.event.level
+                    if moreExtreme or (other.event.level == candidate.event.level and j < i)
+                        hidden := true
+                        break
+            if not hidden
+                string caption = sweepCaption(tfLabel, candidate.event.highSide, false) + (candidate.event.c3Closure ? " · C3" : "")
+                drawLabel(pool, candidate.tip, candidate.event.level, caption, sweepLabelColorInput, sweepLabelSizeInput, false, true, label.style_label_left)
+    0
+
+// Profiler chart SMT: strict one-sweeps/one-holds, adjacent native cycles,
+// provisional endpoints, and strict main-chart invalidation after rollover.
+type ChartSmtPivots
+    int previousKey = na
+    float previousHigh = na
+    float previousLow = na
+    int highTime = na
+    int lowTime = na
+    int previousHighTime = na
+    int previousLowTime = na
+    int highBar = na
+    int lowBar = na
+    int previousHighBar = na
+    int previousLowBar = na
+    int highChartTime = na
+    int lowChartTime = na
+    int previousHighChartTime = na
+    int previousLowChartTime = na
+    bool highOnWick = false
+    bool lowOnWick = false
+    bool previousHighOnWick = false
+    bool previousLowOnWick = false
+
+type ChartSmtPair
+    string symbol
+    string caption
+    bool inverse
+    // All feeds keep both prices usable together, or set both to na.
+    float h = na
+    float l = na
+    bool sharedWithPane = false
+    float sharedHigh = na
+    float sharedLow = na
+
+// On standard historical M1 bars, equal opens identify the same confirmed
+// observation. Only the pane consumes gap-filled observations. The chart keeps
+// a separate gaps-on request in realtime, where confirmation can differ.
+paneSmtFetch(array<PaneSmtCandle> candles, string symbol, int mainOpen, int keep, ChartSmtPair sharedPair) =>
+    if na(sharedPair)
+        [pairHigh, pairLow] = request.security(symbol, timeframe.period, [high, low],
+             gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true)
+        paneSmtSync(candles, true, pairHigh, pairLow, mainOpen, keep)
+    else
+        [pairHigh, pairLow, opened] = request.security(symbol, timeframe.period, [high, low, time],
+             gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true)
+        paneSmtSync(candles, true, pairHigh, pairLow, mainOpen, keep)
+        if barstate.ishistory
+            bool quoted = opened == time and not na(pairHigh) and not na(pairLow)
+            sharedPair.h := quoted ? (sharedPair.inverse ? -pairLow : pairHigh) : na
+            sharedPair.l := quoted ? (sharedPair.inverse ? -pairHigh : pairLow) : na
+    0
+
+type ChartSmtEvent
+    int minutes
+    int pair
+    bool highSide
+    int aTime
+    int bTime
+    float aPrice
+    float bPrice
+    int aBar
+    int bBar
+    int structure
+    int aChartTime
+    int bChartTime
+    float laterExtreme = na
+    bool strengthShift = false
+    bool strengthShiftSecond = false
+    int previousAtB = na
+    int shownAtA = na
+    int shownAtB = na
+    bool eligible = true
+    bool chartAnchored = true
+
+// Companion ranges only supply prices to divergence comparisons.
+type ChartSmtLeg
+    float h = na
+    float l = na
+    float previousHigh = na
+    float previousLow = na
+    ChartSmtEvent highEvent = na
+    ChartSmtEvent lowEvent = na
+
+type ChartSmtCycle
+    int key
+    array<ChartSmtEvent> events = na
+    float h = na
+    float l = na
+
+type ChartSmtFamily
+    int minutes
+    string tf
+    ChartSmtPivots pivots
+    array<ChartSmtLeg> legs
+    array<ChartSmtCycle> candles
+    ChartSmtCycle current = na
+
+smtPair(string symbol, bool inverse) =>
+    ChartSmtPair.new(symbol, str.length(symbol) > 0 ? AC.getAssetTicker(symbol) : "", inverse)
+
+method fetchChartSmt(ChartSmtPair self) =>
+    if not na(self)
+        [h, l, stamp] = request.security(self.symbol, timeframe.period, [high, low, time], gaps=barmerge.gaps_on, lookahead=barmerge.lookahead_off, ignore_invalid_symbol=true)
+        bool aligned = timeframe.isticks ? not na(stamp) : stamp == time
+        bool quoted = aligned and not na(h) and not na(l)
+        self.h := quoted ? (self.inverse ? -l : h) : na
+        self.l := quoted ? (self.inverse ? -h : l) : na
+    0
+
+const int SMT_WARMUP_DAYS = 10
+const int SMT_MINUTE_BARS = 16000
+const int SMT_LABEL_TIME_LOOKBACK = 1000
+max_bars_back(time, SMT_LABEL_TIME_LOOKBACK)
+
+method fetchChartSmtMinutes(ChartSmtPair self) =>
+    if not na(self)
+        request.security_lower_tf(self.symbol, "1", [time, high, low],
+             ignore_invalid_symbol=true, calc_bars_count=SMT_MINUTE_BARS)
+    else
+        array<int> stamps = na
+        array<float> highs = na
+        array<float> lows = na
+        [stamps, highs, lows]
+
+// Join actual source minutes. Missing observations never carry a price
+// forward from another minute or seed a new cycle with a stale price.
+method sampleChartSmt(ChartSmtPair self, array<int> stamps, array<float> highs, array<float> lows, int stamp, int cursor) =>
+    int i = cursor
+    if not na(stamps)
+        int count = array.size(stamps)
+        while i < count and array.get(stamps, i) < stamp
+            i += 1
+        bool matched = i < count and array.get(stamps, i) == stamp
+        if matched
+            float h = array.get(highs, i)
+            float l = array.get(lows, i)
+            bool quoted = not na(h) and not na(l)
+            self.h := quoted ? (self.inverse ? -l : h) : na
+            self.l := quoted ? (self.inverse ? -h : l) : na
+            i += 1
+        else
+            self.h := na
+            self.l := na
+    else
+        self.h := na
+        self.l := na
+    i
+
+chartSmtBreached(bool highSide, float level, float laterExtreme) =>
+    not na(laterExtreme) and (highSide ? laterExtreme > level : laterExtreme < level)
+
+chartSmtStructure(float aPrice, float bPrice, float pairA, float pairB) =>
+    bPrice > aPrice and pairB < pairA ? 1 : bPrice < aPrice and pairB > pairA ? -1 : 0
+
+syncChartSmtEvent(ChartSmtCycle candle, bool valid, int minutes, int slot, bool highSide, ChartSmtPivots main, ChartSmtLeg leg) =>
+    ChartSmtEvent active = highSide ? leg.highEvent : leg.lowEvent
+    if valid
+        int bTime = highSide ? main.highTime : main.lowTime
+        int bBar = highSide ? main.highBar : main.lowBar
+        int bChartTime = highSide ? main.highChartTime : main.lowChartTime
+        float aPrice = highSide ? main.previousHigh : main.previousLow
+        float bPrice = highSide ? candle.h : candle.l
+        float pairA = highSide ? leg.previousHigh : leg.previousLow
+        float pairB = highSide ? leg.h : leg.l
+        int structure = chartSmtStructure(aPrice, bPrice, pairA, pairB)
+        if na(active)
+            int aTime = highSide ? main.previousHighTime : main.previousLowTime
+            int aBar = highSide ? main.previousHighBar : main.previousLowBar
+            int aChartTime = highSide ? main.previousHighChartTime : main.previousLowChartTime
+            active := ChartSmtEvent.new(minutes, slot, highSide, aTime, bTime, aPrice, bPrice, aBar, bBar, structure, aChartTime, bChartTime)
+            if na(candle.events)
+                candle.events := array.new<ChartSmtEvent>()
+            // Append in detection order. Only the live leg can update it.
+            array.push(candle.events, active)
+            if highSide
+                leg.highEvent := active
+            else
+                leg.lowEvent := active
+        else
+            if active.bTime != bTime or active.bBar != bBar
+                active.bTime := bTime
+                active.bBar := bBar
+                active.bChartTime := bChartTime
+            if active.bPrice != bPrice
+                active.bPrice := bPrice
+            if active.structure != structure
+                active.structure := structure
+        if chartSeconds > 60
+            active.chartAnchored := highSide ? main.previousHighOnWick and main.highOnWick : main.previousLowOnWick and main.lowOnWick
+    else if not na(active)
+        active.eligible := false
+        if highSide
+            leg.highEvent := na
+        else
+            leg.lowEvent := na
+    0
+
+method stepChartSmt(ChartSmtFamily self, ChartSmtCycle active, bool newCycle, int cycle, int oldest,
+     bool trackHigh, bool trackLow, bool validMain, float h, float l, int stamp, array<ChartSmtPair> pairs) =>
+    ChartSmtPivots main = self.pivots
+    ChartSmtCycle candle = active
+    if newCycle
+        if not na(candle)
+            main.previousKey := candle.key
+            main.previousHigh := candle.h
+            main.previousLow := candle.l
+            main.previousHighTime := main.highTime
+            main.previousLowTime := main.lowTime
+            main.previousHighBar := main.highBar
+            main.previousLowBar := main.lowBar
+            main.previousHighChartTime := main.highChartTime
+            main.previousLowChartTime := main.lowChartTime
+            if chartSeconds > 60
+                main.previousHighOnWick := main.highOnWick
+                main.previousLowOnWick := main.lowOnWick
+        array<ChartSmtCycle> candles = self.candles
+        while array.size(candles) > 0 and array.first(candles).key < oldest
+            array.shift(candles)
+        candle := ChartSmtCycle.new(cycle)
+        self.current := candle
+        array.push(candles, candle)
+    // A price is written once, directly to its native cycle. Pivot state
+    // stays with the active and previous ranges only.
+    bool mainHighChanged = newCycle
+    bool mainLowChanged = newCycle
+    if validMain
+        if trackHigh and (na(candle.h) or h > candle.h)
+            candle.h := h
+            main.highTime := stamp
+            main.highBar := bar_index
+            main.highChartTime := time
+            if chartSeconds > 60
+                main.highOnWick := h == high
+            mainHighChanged := true
+        if trackLow and (na(candle.l) or l < candle.l)
+            candle.l := l
+            main.lowTime := stamp
+            main.lowBar := bar_index
+            main.lowChartTime := time
+            if chartSeconds > 60
+                main.lowOnWick := l == low
+            mainLowChanged := true
+    else if newCycle
+        main.highTime := na
+        main.lowTime := na
+        main.highBar := na
+        main.lowBar := na
+        main.highChartTime := na
+        main.lowChartTime := na
+        if chartSeconds > 60
+            main.highOnWick := false
+            main.lowOnWick := false
+    bool referenceReady = not na(main.previousKey) and main.previousKey >= oldest
+    for [slot, pair] in pairs
+        ChartSmtLeg leg = array.get(self.legs, slot)
+        if newCycle
+            leg.previousHigh := leg.h
+            leg.previousLow := leg.l
+            leg.h := na
+            leg.l := na
+            leg.highEvent := na
+            leg.lowEvent := na
+        bool firstQuote = false
+        bool peerHighChanged = false
+        bool peerLowChanged = false
+        bool highRelationChanged = false
+        bool lowRelationChanged = false
+        if not na(pair.h)
+            firstQuote := na(leg.h)
+            if firstQuote or (trackHigh and pair.h > leg.h)
+                // A peer extreme affects the result only when it reaches or
+                // clears the reference. Main extremes also move the anchors.
+                highRelationChanged := not firstQuote and leg.h <= leg.previousHigh and pair.h >= leg.previousHigh
+                leg.h := pair.h
+                peerHighChanged := true
+            if firstQuote or (trackLow and pair.l < leg.l)
+                lowRelationChanged := not firstQuote and leg.l >= leg.previousLow and pair.l <= leg.previousLow
+                leg.l := pair.l
+                peerLowChanged := true
+        if mainHighChanged or mainLowChanged or peerHighChanged or peerLowChanged
+            if referenceReady and not na(leg.previousHigh) and not na(leg.h)
+                if mainHighChanged or firstQuote or highRelationChanged
+                    bool bear = (candle.h > main.previousHigh) != (leg.h > leg.previousHigh)
+                    syncChartSmtEvent(candle, bear, self.minutes, slot, true, main, leg)
+                if mainLowChanged or firstQuote or lowRelationChanged
+                    bool bull = (candle.l < main.previousLow) != (leg.l < leg.previousLow)
+                    syncChartSmtEvent(candle, bull, self.minutes, slot, false, main, leg)
+            else if not referenceReady
+                if not na(leg.highEvent)
+                    syncChartSmtEvent(candle, false, self.minutes, slot, true, main, leg)
+                if not na(leg.lowEvent)
+                    syncChartSmtEvent(candle, false, self.minutes, slot, false, main, leg)
+    0
+
+// The newer candles' extrema capture every post-cycle breach. Retaining the
+// underlying candidate lets a later qualifying B-to-A successor protect it.
+collectChartSmt(array<ChartSmtCycle> candles, array<ChartSmtEvent> output, int oldest) =>
+    if not na(candles)
+        float laterHigh = na
+        float laterLow = na
+        int i = array.size(candles) - 1
+        while i >= 0
+            ChartSmtCycle candle = array.get(candles, i)
+            if candle.key < oldest
+                break
+            if not na(candle.events)
+                for event in candle.events
+                    float laterExtreme = event.highSide ? laterHigh : laterLow
+                    if event.eligible and event.aTime >= oldest and (event.structure != 0 or not chartSmtBreached(event.highSide, event.bPrice, laterExtreme))
+                        event.laterExtreme := laterExtreme
+                        event.strengthShift := false
+                        event.strengthShiftSecond := false
+                        event.previousAtB := na
+                        array.push(output, event)
+            laterHigh := na(laterHigh) ? candle.h : math.max(laterHigh, candle.h)
+            laterLow := na(laterLow) ? candle.l : math.min(laterLow, candle.l)
+            i -= 1
+    0
+
+chartSmtAfter(int stamp, int bar, int earlierStamp, int earlierBar) =>
+    stamp > earlierStamp or (stamp == earlierStamp and bar > earlierBar)
+
+chartSmtStrengthShift(ChartSmtEvent first, ChartSmtEvent next) =>
+    bool valid = false
+    if first.pair == next.pair and first.highSide == next.highSide and first.structure != 0 and
+         first.structure == -next.structure and first.bBar == next.aBar and first.bTime == next.aTime and first.bPrice == next.aPrice and
+         chartSmtAfter(first.bTime, first.bBar, first.aTime, first.aBar) and chartSmtAfter(next.bTime, next.bBar, next.aTime, next.aBar)
+        float barrier = first.highSide ? math.max(first.bPrice, next.bPrice) : math.min(first.bPrice, next.bPrice)
+        valid := not chartSmtBreached(first.highSide, barrier, first.laterExtreme) and not chartSmtBreached(next.highSide, barrier, next.laterExtreme)
+    valid
+
+resolveChartSmtChains(array<ChartSmtEvent> events) =>
+    // Index genuine structures by their exact ending bar. Only plausible
+    // predecessors are checked, even when several cycles use this pivot.
+    map<int, int> ends = map.new<int, int>()
+    for [i, event] in events
+        if event.structure != 0
+            event.previousAtB := map.get(ends, event.bTime)
+            map.put(ends, event.bTime, i)
+    for event in events
+        if event.structure != 0
+            int i = map.get(ends, event.aTime)
+            while not na(i)
+                ChartSmtEvent first = array.get(events, i)
+                if chartSmtStrengthShift(first, event)
+                    first.strengthShift := true
+                    event.strengthShift := true
+                    event.strengthShiftSecond := true
+                i := first.previousAtB
+    0
+
+chartSmtPivotConflict(array<ChartSmtEvent> events, int head, ChartSmtEvent candidate, bool pivotA, bool keepDifferentAssets) =>
+    float price = pivotA ? candidate.aPrice : candidate.bPrice
+    int stamp = pivotA ? candidate.aTime : candidate.bTime
+    int i = head
+    bool conflict = false
+    while not na(i) and not conflict
+        ChartSmtEvent keeper = array.get(events, i)
+        bool exception = keepDifferentAssets and candidate.pair != keeper.pair and candidate.structure != 0 and candidate.structure == -keeper.structure
+        conflict := (pivotA ? keeper.aPrice : keeper.bPrice) == price and (pivotA ? keeper.aTime : keeper.bTime) == stamp and not exception
+        i := pivotA ? keeper.shownAtA : keeper.shownAtB
+    conflict
+
+chartSmtInside(ChartSmtEvent keeper, ChartSmtEvent candidate) =>
+    keeper.minutes > candidate.minutes and keeper.highSide == candidate.highSide and
+         candidate.aBar > keeper.aBar and candidate.bBar < keeper.bBar
+
+chartSmtLabelAnchor(ChartSmtEvent event) =>
+    // Use the middle traded bar so weekends and exchange breaks do not move the label.
+    int middleBar = int(math.avg(event.aBar, event.bBar))
+    int offset = bar_index - middleBar
+    int middleTime = offset >= 0 and offset <= SMT_LABEL_TIME_LOOKBACK ? time[offset] : na
+    int labelBar = na(middleTime) ? event.bBar : middleBar
+    float fraction = event.bBar == event.aBar ? 0.5 : float(labelBar - event.aBar) / (event.bBar - event.aBar)
+    float delta = event.bPrice - event.aPrice
+    float y = event.aPrice + delta * fraction + (event.highSide ? 1 : -1) * math.max(math.abs(delta) * 0.08, syminfo.mintick * 2)
+    [nz(middleTime, event.bChartTime), y]
+
+renderChartSmt(array<ChartSmtEvent> events, array<ChartSmtPair> pairs, int currentDay, PaneDrawings pool, int limit, bool keepDifferentAssets) =>
+    [currentOpen, currentEnd, previousSession, previousSessionEnd, previousSessionBucket, previousDay, previousDayEnd, previousDayBucket] = chartSmtWindows(currentDay)
+    // Highest cycle is already first. Reserve A and B separately and only
+    // for displayed winners; a B-to-A connection is never a render conflict.
+    map<int, int> usedA = map.new<int, int>()
+    map<int, int> usedB = map.new<int, int>()
+    array<ChartSmtEvent> shown = array.new<ChartSmtEvent>()
+    for [i, event] in events
+        if pool.usedLines >= limit
+            break
+        // A native cycle can end inside a chart candle. Its source extreme
+        // is drawable only when it is also the owning candle's same-side wick.
+        if not event.chartAnchored or na(event.aChartTime) or na(event.bChartTime) or na(event.aPrice) or na(event.bPrice)
+            continue
+        int bucket = chartSmtBucket(event.minutes)
+        if smtPivotVisible(event.bTime, bucket, currentOpen, currentEnd, previousSession, previousSessionEnd, previousSessionBucket, previousDay, previousDayEnd, previousDayBucket) and (event.strengthShift or not chartSmtBreached(event.highSide, event.bPrice, event.laterExtreme))
+            int atA = map.get(usedA, event.aBar)
+            int atB = map.get(usedB, event.bBar)
+            bool hidden = chartSmtPivotConflict(events, atA, event, true, keepDifferentAssets) or chartSmtPivotConflict(events, atB, event, false, keepDifferentAssets)
+            if not hidden
+                for keeper in shown
+                    if keeper.minutes <= event.minutes
+                        break
+                    if chartSmtInside(keeper, event)
+                        hidden := true
+                        break
+            if not hidden
+                event.shownAtA := atA
+                event.shownAtB := atB
+                map.put(usedA, event.aBar, i)
+                map.put(usedB, event.bBar, i)
+                array.push(shown, event)
+                // The source minute identifies the pivot. Its chart candle owns the drawing x-coordinate.
+                drawLine(pool, event.aChartTime, event.aPrice, event.bChartTime, event.bPrice, chartSmtColor(bucket), chartSmtStyle(bucket), 1, true)
+                if showTextInput and chartSmtLabelsInput
+                    ChartSmtPair pair = array.get(pairs, event.pair)
+                    [middle, y] = chartSmtLabelAnchor(event)
+                    string caption = chartSmtCaption(event.minutes, event.strengthShiftSecond, pair.caption)
+                    drawLabel(pool, middle, y, caption, labelColorInput, textSizeInput, true, false, event.highSide ? label.style_label_down : label.style_label_up)
+    0
+
+f_has_symbol(string s) =>
+    str.length(s) > 0
+
+f_asset_token(string s) =>
+    array<string> parts = str.split(s, ":")
+    array.size(parts) > 1 ? array.get(parts, 1) : s
+
+f_same_symbol(string a, string b) =>
+    str.upper(a) == str.upper(b) or str.upper(f_asset_token(a)) == str.upper(f_asset_token(b))
+
+resolveChartPairs(AC.AssetConfig classicTriad) =>
+    string csym = ""
+    string tsym3 = ""
+    string qsym4 = ""
+    bool corr_base_ok = false
+    bool corr_has_tertiary = false
+    bool corr_has_quaternary = false
+    bool corr_inv1 = false
+    bool corr_inv2 = false
+    bool corr_inv3 = false
+    bool corr_type_pair2 = smt_correlation_type != "Dyad"
+    bool corr_type_pair3 = smt_correlation_type == "Tetrad"
+    if not manualCorrelation
+        AC.AssetConfig corr_cfg = smt_correlation_mode == "Classic" and smt_correlation_type == "Triad" and not na(classicTriad) ? classicTriad :
+                 AC.resolveAssetsByCorrelation(syminfo.ticker, syminfo.tickerid, syminfo.type, syminfo.session, false, smt_correlation_mode, smt_correlation_type)
+        corr_base_ok := corr_cfg.detected and f_has_symbol(corr_cfg.secondary) and not f_same_symbol(corr_cfg.secondary, syminfo.tickerid)
+        corr_has_tertiary := corr_type_pair2 and corr_base_ok and f_has_symbol(corr_cfg.tertiary) and not f_same_symbol(corr_cfg.tertiary, syminfo.tickerid) and not f_same_symbol(corr_cfg.secondary, corr_cfg.tertiary)
+        corr_has_quaternary := corr_type_pair3 and corr_has_tertiary and f_has_symbol(corr_cfg.quaternary) and not f_same_symbol(corr_cfg.quaternary, syminfo.tickerid) and not f_same_symbol(corr_cfg.quaternary, corr_cfg.secondary) and not f_same_symbol(corr_cfg.quaternary, corr_cfg.tertiary)
+        csym := corr_base_ok ? corr_cfg.secondary : ""
+        tsym3 := corr_has_tertiary ? corr_cfg.tertiary : ""
+        qsym4 := corr_has_quaternary ? corr_cfg.quaternary : ""
+        corr_inv1 := corr_base_ok ? corr_cfg.invertSecondary : false
+        corr_inv2 := corr_has_tertiary ? corr_cfg.invertTertiary : false
+        corr_inv3 := corr_has_quaternary ? corr_cfg.invertQuaternary : false
+    // Manual legs use the same downstream feeds/ownership as AUTO; blank symbols never request the chart implicitly.
+    if manualCorrelation
+        corr_base_ok := manualPair1On and f_has_symbol(manualPair1) and not f_same_symbol(manualPair1, syminfo.tickerid)
+        corr_has_tertiary := manualPair2On and f_has_symbol(manualPair2) and not f_same_symbol(manualPair2, syminfo.tickerid) and (not corr_base_ok or not f_same_symbol(manualPair2, manualPair1))
+        corr_has_quaternary := manualPair3On and f_has_symbol(manualPair3) and not f_same_symbol(manualPair3, syminfo.tickerid) and (not corr_base_ok or not f_same_symbol(manualPair3, manualPair1)) and (not corr_has_tertiary or not f_same_symbol(manualPair3, manualPair2))
+        csym := corr_base_ok ? manualPair1 : ""
+        tsym3 := corr_has_tertiary ? manualPair2 : ""
+        qsym4 := corr_has_quaternary ? manualPair3 : ""
+        corr_inv1 := corr_base_ok and manualPair1Inverse
+        corr_inv2 := corr_has_tertiary and manualPair2Inverse
+        corr_inv3 := corr_has_quaternary and manualPair3Inverse
+    array<ChartSmtPair> pairs = array.new<ChartSmtPair>()
+    if corr_base_ok
+        array.push(pairs, smtPair(csym, corr_inv1))
+    if corr_has_tertiary
+        array.push(pairs, smtPair(tsym3, corr_inv2))
+    if corr_has_quaternary
+        array.push(pairs, smtPair(qsym4, corr_inv3))
+    pairs
+
+// True Opens Module
+
+bool runTQO = trueOpensInput and showTQO and activeTQO and histTQO > 0
+bool runTWO = trueOpensInput and showTWO and activeTWO and histTWO > 0
+bool runTDO = trueOpensInput and showTDO and activeTDO and histTDO > 0
+bool runTSO = trueOpensInput and showTSO and activeTSO and histTSO > 0
+bool runTMSO = trueOpensInput and showTMSO and activeTMSO and histTMSO > 0
+bool runTNSO = trueOpensInput and showTNSO and activeTNSO and histTNSO > 0
+
+bool useIntradayClock = runTWO or runTDO or runTSO or runTMSO or runTNSO
+bool useSecondsClock = runTMSO or runTNSO
+int nyH = useIntradayClock ? hour(time, TZ) : na
+int nyM = useIntradayClock ? minute(time, TZ) : na
+int nyS = useSecondsClock ? second(time, TZ) : na
+int nyWD = runTWO ? dayofweek(time, TZ) : na
+int total_mins = nyH * 60 + nyM
+int total_secs = total_mins * 60 + nyS
+
+_sq_month_now = runTQO ? month(time, TZ) : na
+_q_num_now    = _sq_month_now <= 3 ? 1 : _sq_month_now <= 6 ? 2 : _sq_month_now <= 9 ? 3 : 4
+
+var int _q_actual_start = 0
+var int _q_actual_end   = 0
+var int _q_tracked_num  = 0
+
+if runTQO and _q_num_now != _q_tracked_num
+    int _sq_year_now = year(time, TZ)
+    _q_tracked_num  := _q_num_now
+    _q_actual_start := time
+    _q_actual_end   := _q_num_now == 1 ? timestamp(TZ, _sq_year_now, 4, 1, 0, 0, 0) : _q_num_now == 2 ? timestamp(TZ, _sq_year_now, 7, 1, 0, 0, 0) : _q_num_now == 3 ? timestamp(TZ, _sq_year_now, 10, 1, 0, 0, 0) : timestamp(TZ, _sq_year_now + 1, 1, 1, 0, 0, 0)
+
+_q_actual_dur = _q_actual_end - _q_actual_start
+_q_actual_pos = time - _q_actual_start
+sq_num        = _q_actual_pos < _q_actual_dur / 4 ? 1 : _q_actual_pos < _q_actual_dur / 2 ? 2 : _q_actual_pos < _q_actual_dur * 3 / 4 ? 3 : 4
+
+// Select the first available chart bar that reaches each open within one bar of its boundary.
+cycleOpen(float elapsed, float previousElapsed, float opening, float seconds) =>
+    elapsed >= opening and elapsed < opening + seconds and
+         (na(previousElapsed) or previousElapsed < opening or previousElapsed > elapsed)
+
+bool isTQO = runTQO and sq_num == 2 and (na(time[1]) or sq_num[1] != 2 or _q_num_now != _q_num_now[1])
+bool isTWO = runTWO and nyWD == dayofweek.monday and nyH == 18 and nyM == 0
+bool isTDO = runTDO and nyH == 0 and nyM == 0
+bool isTSO = runTSO and (nyH == 1 or nyH == 7 or nyH == 13 or nyH == 19) and nyM == 30
+int microPosition = total_secs % 5400
+int nano_pos_in_micro = total_secs % 1350
+bool isTMSO = runTMSO and cycleOpen(microPosition, microPosition[1], 1350, chartSeconds)
+bool isTNSO = runTNSO and not na(time[1]) and cycleOpen(nano_pos_in_micro, nano_pos_in_micro[1], 337.5, chartSeconds)
+
+// The newest level extends to the current bar. At rollover, freeze it on the preceding bar.
+manageLevels(bool opened, string name, color strokeColor, string style, int keep, array<line> strokes, array<label> captions) =>
+    if opened
+        if array.size(strokes) == keep
+            line.delete(array.shift(strokes))
+            if showTextInput
+                label.delete(array.shift(captions))
+        if array.size(strokes) > 0
+            line.set_x2(array.last(strokes), bar_index - 1)
+            if showTextInput
+                label.set_x(array.last(captions), bar_index - 1)
+        array.push(strokes, line.new(bar_index, open, bar_index, open, color=strokeColor, width=1, style=get_style(style)))
+        if showTextInput
+            array.push(captions, label.new(bar_index, open, " " + name, yloc=yloc.price, style=label.style_label_left,
+                 color=color(na), textcolor=labelColorInput, size=textSizeInput, textalign=text.align_left, text_font_family=font.family_monospace))
+    if not opened and barstate.islast and array.size(strokes) > 0
+        line.set_x2(array.last(strokes), bar_index)
+        if showTextInput
+            label.set_x(array.last(captions), bar_index)
+    0
+
+var array<line> tqoLines = array.new<line>()
+var array<label> tqoLabels = array.new<label>()
+var array<line> twoLines = array.new<line>()
+var array<label> twoLabels = array.new<label>()
+var array<line> tdoLines = array.new<line>()
+var array<label> tdoLabels = array.new<label>()
+var array<line> tsoLines = array.new<line>()
+var array<label> tsoLabels = array.new<label>()
+var array<line> tmsoLines = array.new<line>()
+var array<label> tmsoLabels = array.new<label>()
+var array<line> tnsoLines = array.new<line>()
+var array<label> tnsoLabels = array.new<label>()
+
+if runTQO and (isTQO or barstate.islast)
+    manageLevels(isTQO, "TQO", colorTQO, styleTQO, histTQO, tqoLines, tqoLabels)
+if runTWO and (isTWO or barstate.islast)
+    manageLevels(isTWO, "TWO", colorTWO, styleTWO, histTWO, twoLines, twoLabels)
+if runTDO and (isTDO or barstate.islast)
+    manageLevels(isTDO, "TDO", colorTDO, styleTDO, histTDO, tdoLines, tdoLabels)
+if runTSO and (isTSO or barstate.islast)
+    manageLevels(isTSO, "TSO", colorTSO, styleTSO, histTSO, tsoLines, tsoLabels)
+if runTMSO and (isTMSO or barstate.islast)
+    manageLevels(isTMSO, "TMSO", colorTMSO, styleTMSO, histTMSO, tmsoLines, tmsoLabels)
+if runTNSO and (isTNSO or barstate.islast)
+    manageLevels(isTNSO, "TNSO", colorTNSO, styleTNSO, histTNSO, tnsoLines, tnsoLabels)
+
+tnsoActive = nano_pos_in_micro >= 337.5
+tmsoActive = (total_mins % 90) >= 22
+tsoActive  = (total_mins % 360) >= 90
+tdoActive  = nyH < 18
+twoActive  = not (nyWD == dayofweek.sunday or (nyWD == dayofweek.monday and nyH < 18))
+quarterActive = sq_num >= 2
+
+var table statusTable = trueOpensInput and showDash ? table.new(dashVPos + "_" + dashHPos, 2, 6,
+     border_width=0, border_color=color.new(color.gray, 100),
+     frame_width=0,  frame_color=color.new(color.gray, 100),
+     bgcolor=color.new(color.black, 100)) : na
+
+updateStatus(row, lbl, lineArr, isActive) =>
+    if array.size(lineArr) > 0
+        lvl     = line.get_y1(array.get(lineArr, array.size(lineArr) - 1))
+        isAbove = close >= lvl
+        txt     = isActive ? (isAbove ? "Above" : "Below") : "-"
+        clr     = isActive ? (isAbove ? color.red : color.blue) : color.gray
+        table.cell(statusTable, 0, row, lbl, text_color=color.gray, text_size=dashSize, bgcolor=color.new(color.black, 100))
+        table.cell(statusTable, 1, row, txt, text_color=clr,        text_size=dashSize, bgcolor=color.new(color.black, 100))
+
+if barstate.islast and trueOpensInput and showDash
+    if runTNSO
+        updateStatus(0, "TNSO", tnsoLines, tnsoActive)
+    if runTMSO
+        updateStatus(1, "TMSO", tmsoLines, tmsoActive)
+    if runTSO
+        updateStatus(2, "TSO", tsoLines, tsoActive)
+    if runTDO
+        updateStatus(3, "TDO", tdoLines, tdoActive)
+    if runTWO
+        updateStatus(4, "TWO", twoLines, twoActive)
+    if runTQO
+        updateStatus(5, "TQO", tqoLines, quarterActive)
+
+var bool showStamp = trueOpensInput and (showTitle or showSubtitle or showTicker or showTimeframe or showDate)
+var table stampTable = showStamp ? table.new(vPos + "_" + hPos, 1, 3) : na
+if barstate.islast and showStamp
+    string symBlock = showTicker ? syminfo.ticker : ""
+    if showTimeframe
+        string timeframeInfo = timeframe.period + (timeframe.isminutes ? "M" : "")
+        symBlock += (str.length(symBlock) > 0 ? " | " : "") + timeframeInfo
+    if showDate
+        string dateInfo = str.tostring(dayofmonth(time_close)) + "/" + str.tostring(month(time_close)) + "/" + str.tostring(year(time_close))
+        symBlock += (str.length(symBlock) > 0 ? " | " : "") + dateInfo
+    if showTitle
+        table.cell(stampTable, 0, 0, titleStr,    tableWidth, tableHeight, c_title,    text_size=s_title)
+    if showSubtitle
+        table.cell(stampTable, 0, 1, subtitleStr, tableWidth, tableHeight, c_subtitle, text_size=s_subtitle)
+    if str.length(symBlock) > 0
+        table.cell(stampTable, 0, 2, symBlock,    tableWidth, tableHeight, c_symbol,   text_size=s_symbol)
+
+// Reserve the configured history for the eligible opens before PO3 allocates drawings.
+var int trueOpenLineReserve = (runTQO ? histTQO : 0) + (runTWO ? histTWO : 0) + (runTDO ? histTDO : 0) +
+     (runTSO ? histTSO : 0) + (runTMSO ? histTMSO : 0) + (runTNSO ? histTNSO : 0)
+
+string paneTf1 = pane_timeframe(chartSeconds)
+bool pane1Enabled = pane1Input and str.length(paneTf1) > 0
+int paneKeep = math.max(4, candleCountInput)
+// Each 30m owner can contain at most 30 standard M1 bars. Include one
+// extra bar so the first displayed owner has its full chart-bar range.
+bool runPaneSource = pane1Enabled and (chartSeconds != 60 or not chart.is_standard or last_bar_index - bar_index <= paneKeep * 30)
+float paneAtr = pane1Input and htfSweepsShowInput ? ta.atr(14) : na
+var SourceState paneState1 = SourceState.new(array.new<HtfCandle>(), array.new<SweepEvent>())
+if runPaneSource
+    fetchSource(paneState1, paneKeep, paneTf1, paneAtr)
+// The default pane profile is also the default chart profile. Use the
+// same resolved mapping when the chart uses Classic Triad.
+var AC.AssetConfig paneCorrelation = pane1Enabled and htf_smt_show ?
+     AC.resolveAssetsByCorrelation(syminfo.ticker, syminfo.tickerid, syminfo.type, syminfo.session, false, "Classic", "Triad") : na
+var bool panePair1Configured = not na(paneCorrelation) and paneCorrelation.detected and str.length(paneCorrelation.secondary) > 0
+var bool panePair2Configured = not na(paneCorrelation) and paneCorrelation.detected and str.length(paneCorrelation.tertiary) > 0
+makeChartSmtFamilies() =>
+    array<ChartSmtFamily> families = array.new<ChartSmtFamily>()
+    for minutes in array.from(1440, 720, 420, 360, 240, 180, 120, 90, 60, 30)
+        int bucket = chartSmtBucket(minutes)
+        bool enabled = bucket == 0 ? smtHtfInput : bucket == 1 ? smtMtfInput : smtLtfInput and isSessionChart
+        if enabled and (timeframe.isticks or chartSeconds <= minutes * 60)
+            string tf = minutes == 1440 ? "1D" : str.tostring(minutes)
+            array<ChartSmtLeg> legs = array.from(ChartSmtLeg.new(), ChartSmtLeg.new(), ChartSmtLeg.new())
+            array.push(families, ChartSmtFamily.new(minutes, tf, ChartSmtPivots.new(), legs, array.new<ChartSmtCycle>()))
+    families
+
+var array<ChartSmtFamily> chartSmtFamilies = makeChartSmtFamilies()
+var array<ChartSmtPair> chartPairs = array.size(chartSmtFamilies) > 0 ? resolveChartPairs(paneCorrelation) : array.new<ChartSmtPair>()
+var int chartCompanions = array.size(chartPairs)
+
+// Resolve exact feed identity once. Similar ticker names can be different data.
+var ChartSmtPair paneChartPair1 = na
+var ChartSmtPair paneChartPair2 = na
+var bool sharePaneFeeds = chartSeconds == 60 and chart.is_standard and (panePair1Configured or panePair2Configured)
+if barstate.isfirst and sharePaneFeeds
+    for pair in chartPairs
+        if panePair1Configured and pair.symbol == paneCorrelation.secondary
+            paneChartPair1 := pair
+            pair.sharedWithPane := true
+        if panePair2Configured and pair.symbol == paneCorrelation.tertiary
+            paneChartPair2 := pair
+            pair.sharedWithPane := true
+
+var array<PaneSmtCandle> panePair1 = array.new<PaneSmtCandle>()
+var array<PaneSmtCandle> panePair2 = array.new<PaneSmtCandle>()
+if runPaneSource and (panePair1Configured or panePair2Configured)
+    int paneSmtOpen = array.size(paneState1.candles) > 0 ? array.first(paneState1.candles).ot : na
+    if panePair1Configured
+        paneSmtFetch(panePair1, paneCorrelation.secondary, paneSmtOpen, paneKeep, paneChartPair1)
+    if panePair2Configured
+        paneSmtFetch(panePair2, paneCorrelation.tertiary, paneSmtOpen, paneKeep, paneChartPair2)
+var PaneDrawings paneDrawings = PaneDrawings.new(array.new<box>(), array.new<line>(), array.new<label>())
+var PaneDrawings paneChartDrawings = PaneDrawings.new(array.new<box>(), array.new<line>(), array.new<label>())
+var PaneDrawings chartSmtDrawings = PaneDrawings.new(array.new<box>(), array.new<line>(), array.new<label>())
+if barstate.islast
+    paneDrawings.beginFrame()
+    paneChartDrawings.beginFrame()
+    int count1 = pane1Enabled ? math.min(candleCountInput, array.size(paneState1.candles)) : 0
+    // Free stale chart SMT strokes before the pane can grow into their budget.
+    HtfCandle openingCandle = count1 > 0 ? array.first(paneState1.candles) : na
+    bool drawOpen = htfOpenShowInput and count1 > 0 and paneState1.openLineReady and bar_index - openingCandle.openBar <= 10000
+    int paneMaximum = count1 * 2 + (drawOpen ? 1 : 0)
+    if count1 > 0
+        if htfSweepsShowInput
+            paneMaximum += sweepCapInput * (placementEnabled(htfSweepPlacementInput, true) ? 4 : 2)
+        if htf_smt_show
+            paneMaximum += (count1 - 1) * 2
+    while array.size(chartSmtDrawings.lines) > 500 - trueOpenLineReserve - paneMaximum
+        line.delete(array.pop(chartSmtDrawings.lines))
+    int slots = math.max(1, count1 + 4)
+    int offset = math.min(rightOffsetInput, MAX_FORWARD_BARS - slots * 3)
+    int width = math.min(candleWidthInput * 2, math.max(2, int(math.floor((MAX_FORWARD_BARS - offset) / slots)) - CANDLE_GAP))
+    array<HtfCandle> candles1 = count1 > 0 ? array.slice(paneState1.candles, 0, count1) : array.new<HtfCandle>()
+    positionPane(candles1, offset, width)
+    drawCandles(candles1, paneDrawings)
+    array<HtfCandle> candles = candles1
+    SourceState state = paneState1
+    string tfLabel = timeframeLabel(paneTf1)
+    if array.size(candles) > 0
+        if htfSweepsShowInput
+            array<SweepEvent> events = displaySweeps(state, candles)
+            renderQualifiedSweeps(paneDrawings, events, false, tfLabel, candles)
+            if placementEnabled(htfSweepPlacementInput, true)
+                renderQualifiedSweeps(paneChartDrawings, events, true, tfLabel, candles)
+        // Apply the existing sweep budgets before adding SMT lines.
+        if panePair1Configured or panePair2Configured
+            renderPaneSmt(candles1, panePair1, panePair2, paneCorrelation.invertSecondary, paneCorrelation.invertTertiary, paneTf1, paneDrawings)
+        if htfLabelShowInput or htfTimerShowInput
+            drawPaneLabel(candles, tfLabel, htfTimerShowInput ? remainingTime(array.first(candles).ct, barstate.isrealtime ? timenow : nz(time_close, time)) : '', paneDrawings)
+    if drawOpen
+        drawLine(paneDrawings, openingCandle.openBar, openingCandle.o, openingCandle.left, openingCandle.o,
+             htfOpenColorInput, lineStyle(htfOpenStyleInput), 1)
+    paneDrawings.finishFrame()
+    paneChartDrawings.finishFrame()
+
+if chartCompanions > 0
+    var int oldest = na
+    var int nextSmtDay = na
+    var int nextNativeClose = na
+    if na(nextSmtDay) or last_bar_time >= nextSmtDay
+        int day = eveningDay(last_bar_time)
+        oldest := nyBoundary(day, -SMT_WARMUP_DAYS, 18)
+        nextSmtDay := nyBoundary(day, 1, 18)
+        nextNativeClose := na
+    int latestSmtTime = time
+    if time_close >= oldest or time >= oldest
+        if chartSeconds > 60
+            // One packet owns native cycle opens for the chart exchange. All
+            // partners reuse those windows, even when their own bars open at
+            // different times. Intrabar stamps identify exact minute pivots.
+            [stamps, highs, lows, dayKeys, h12Keys, h7Keys, h6Keys, h4Keys, h3Keys, h2Keys, m90Keys, h1Keys, m30Keys] = if isSessionChart and smtLtfInput
+                request.security_lower_tf(syminfo.tickerid, "1",
+                     [time, high, low, smtHtfInput ? time("1D") : na, smtHtfInput ? time("720") : na, smtHtfInput ? time("420") : na,
+                      smtMtfInput ? time("360") : na, smtMtfInput ? time("240") : na, smtMtfInput ? time("180") : na, smtMtfInput ? time("120") : na,
+                      time("90"), time("60"), time("30")], calc_bars_count=SMT_MINUTE_BARS)
+            else
+                [stampsCore, highsCore, lowsCore, dayCore, h12Core, h7Core, h6Core, h4Core, h3Core, h2Core] = request.security_lower_tf(syminfo.tickerid, "1",
+                     [time, high, low,
+                      smtHtfInput ? time("1D") : na, smtHtfInput and chartSeconds <= 43200 ? time("720") : na, smtHtfInput and chartSeconds <= 25200 ? time("420") : na,
+                      smtMtfInput and chartSeconds <= 21600 ? time("360") : na, smtMtfInput and chartSeconds <= 14400 ? time("240") : na,
+                      smtMtfInput and chartSeconds <= 10800 ? time("180") : na, smtMtfInput and chartSeconds <= 7200 ? time("120") : na], calc_bars_count=SMT_MINUTE_BARS)
+                array<int> unusedKeys = na
+                [stampsCore, highsCore, lowsCore, dayCore, h12Core, h7Core, h6Core, h4Core, h3Core, h2Core, unusedKeys, unusedKeys, unusedKeys]
+            int count = array.size(stamps)
+            // Preload the contexts before live execution even when the final
+            // historical chart bar has no minute observations.
+            if count > 0 or barstate.islastconfirmedhistory
+                ChartSmtPair first = array.get(chartPairs, 0)
+                ChartSmtPair secondPair = chartCompanions > 1 ? array.get(chartPairs, 1) : na
+                ChartSmtPair third = chartCompanions > 2 ? array.get(chartPairs, 2) : na
+                [stamps1, highs1, lows1] = first.fetchChartSmtMinutes()
+                bool usePair2 = chartCompanions > 1
+                [stamps2, highs2, lows2] = secondPair.fetchChartSmtMinutes()
+                bool usePair3 = chartCompanions > 2
+                [stamps3, highs3, lows3] = third.fetchChartSmtMinutes()
+                int cursor1 = 0
+                int cursor2 = 0
+                int cursor3 = 0
+                if count > 0
+                    latestSmtTime := array.last(stamps)
+                for [i, stamp] in stamps
+                    cursor1 := first.sampleChartSmt(stamps1, highs1, lows1, stamp, cursor1)
+                    if usePair2
+                        cursor2 := secondPair.sampleChartSmt(stamps2, highs2, lows2, stamp, cursor2)
+                    if usePair3
+                        cursor3 := third.sampleChartSmt(stamps3, highs3, lows3, stamp, cursor3)
+                    float h = array.get(highs, i)
+                    float l = array.get(lows, i)
+                    bool validMain = not na(stamp) and not na(h) and not na(l)
+                    for family in chartSmtFamilies
+                        int key = switch family.minutes
+                            1440 => array.get(dayKeys, i)
+                            720 => array.get(h12Keys, i)
+                            420 => array.get(h7Keys, i)
+                            360 => array.get(h6Keys, i)
+                            240 => array.get(h4Keys, i)
+                            180 => array.get(h3Keys, i)
+                            120 => array.get(h2Keys, i)
+                            90 => array.get(m90Keys, i)
+                            60 => array.get(h1Keys, i)
+                            30 => array.get(m30Keys, i)
+                            => na
+                        if not na(key) and key >= oldest
+                            ChartSmtCycle candle = family.current
+                            bool newCycle = na(candle) or candle.key != key
+                            family.stepChartSmt(candle, newCycle, key, oldest, true, true, validMain, h, l, stamp, chartPairs)
+        else
+            // The historical fallback also preloads the gaps-on contexts.
+            bool usePaneQuotes = runPaneSource and barstate.ishistory and not barstate.islastconfirmedhistory
+            for pair in chartPairs
+                if not usePaneQuotes or not pair.sharedWithPane
+                    pair.fetchChartSmt()
+
+            // These extremes are shared by every enabled cycle since the
+            // latest observed rollover. Quotes inside them cannot alter any
+            // active owner while all native intervals still contain the bar.
+            var bool sharedRangeReady = false
+            var float sharedHigh = na
+            var float sharedLow = na
+            bool highEvent = not sharedRangeReady
+            bool lowEvent = not sharedRangeReady
+            bool validMain = not na(time) and not na(high) and not na(low)
+            if sharedRangeReady
+                if validMain
+                    if na(sharedHigh) or high > sharedHigh
+                        sharedHigh := high
+                        highEvent := true
+                    if na(sharedLow) or low < sharedLow
+                        sharedLow := low
+                        lowEvent := true
+                for pair in chartPairs
+                    if not na(pair.h)
+                        if na(pair.sharedHigh) or pair.h > pair.sharedHigh
+                            pair.sharedHigh := pair.h
+                            highEvent := true
+                        if na(pair.sharedLow) or pair.l < pair.sharedLow
+                            pair.sharedLow := pair.l
+                            lowEvent := true
+
+            bool rollover = false
+            bool allKeysValid = true
+            bool standardMinuteHistory = chartSeconds == 60 and chart.is_standard and barstate.ishistory
+            bool sameNativeWindows = standardMinuteHistory and time < nextNativeClose and time_close <= nextNativeClose
+            if sameNativeWindows
+                if highEvent or lowEvent
+                    for family in chartSmtFamilies
+                        ChartSmtCycle candle = family.current
+                        family.stepChartSmt(candle, false, candle.key, oldest, highEvent, lowEvent, validMain, high, low, time, chartPairs)
+            else
+                int earliestClose = na
+                bool canReuseKeys = standardMinuteHistory
+                for family in chartSmtFamilies
+                    int key = time(family.tf)
+                    if na(key) or key < oldest
+                        allKeysValid := false
+                        canReuseKeys := false
+                    else
+                        ChartSmtCycle candle = family.current
+                        bool newCycle = na(candle) or key != candle.key
+                        if newCycle
+                            rollover := true
+                        if newCycle or highEvent or lowEvent
+                            family.stepChartSmt(candle, newCycle, key, oldest, newCycle or highEvent, newCycle or lowEvent, validMain, high, low, time, chartPairs)
+                        if canReuseKeys
+                            int nativeClose = time_close(family.tf)
+                            // If the chart bar straddles the native window,
+                            // keep reading the authoritative key on each bar.
+                            canReuseKeys := key <= time and time < nativeClose and time_close <= nativeClose
+                            if canReuseKeys
+                                earliestClose := na(earliestClose) ? nativeClose : math.min(earliestClose, nativeClose)
+                nextNativeClose := canReuseKeys ? earliestClose : na
+
+            if not allKeysValid
+                sharedRangeReady := false
+            else if rollover or not sharedRangeReady
+                sharedRangeReady := true
+                sharedHigh := validMain ? high : na
+                sharedLow := validMain ? low : na
+                for pair in chartPairs
+                    pair.sharedHigh := pair.h
+                    pair.sharedLow := pair.l
+    if barstate.islast
+        chartSmtDrawings.beginFrame()
+        int chartSmtBudget = 500 - trueOpenLineReserve - paneDrawings.usedLines - paneChartDrawings.usedLines
+        if chartSmtBudget > 0 and (not isSessionChart or not na(smtSessionOpen))
+            array<ChartSmtEvent> events = array.new<ChartSmtEvent>()
+            for family in chartSmtFamilies
+                collectChartSmt(family.candles, events, oldest)
+            resolveChartSmtChains(events)
+            renderChartSmt(events, chartPairs, eveningDay(latestSmtTime), chartSmtDrawings, chartSmtBudget, keepDifferentAssetSmtInput and chartCompanions >= 2)
+        chartSmtDrawings.finishFrame()
+//========== END OF REGION ==========
