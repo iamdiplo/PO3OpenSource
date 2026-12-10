@@ -1,0 +1,1605 @@
+//@version=6
+// =============================================================================
+// 7h°
+// =============================================================================
+// Author:       Athenav135
+// Description:  Draws the 7-hour session candles of the trading day as a strip
+//               to the right of the last bar: 18:00, 01:00, 08:00 and the 15:00
+//               stub (New York time). Shows 1 to 7 days back (up to 28 candles),
+//               with an option to hide the 15:00 candle, full candle styling,
+//               top/bottom session and weekday labels, candle gap/offset and
+//               vertical session lines. SMT against correlated pairs on the
+//               strip and on the chart candles, Daily candles, ADR,
+//               every CISD on the chart timeframe (session swings tagged), 18 / 01 / 08
+//               session high / low lines, higher-timeframe FVGs (5m–1W, fresh ✦
+//               marker, first-tap alerts) and an Info Table.
+// Note:         SMT is checked on the forming candle too, so an SMT can appear and
+//               disappear before that candle closes.
+// Credit:       The 7-hour session idea is AMTrades'; credit to him.
+// =============================================================================
+
+indicator("7h°", shorttitle = "7h°", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
+
+// --- constants ------------------------------------------------------------------
+const string TZ       = "America/New_York"
+const int    HOUR_MS  = 60 * 60 * 1000
+const int    DAY_MS   = 24 * 60 * 60 * 1000
+const int    MAX_SESS = 36            // 7 days x 4 + headroom for a partial day
+const int    D_GAP    = 4             // bars between the 7h strip and the Daily candle
+const string ZW       = "​"        // zero-width space: blank line used to stack labels
+const int    C_WIDTH  = 2             // 7h / Daily candle body width in bars
+const int    WICK_W   = 1             // wick width
+
+// --- inputs -----------------------------------------------------------------------
+grp_c = "════════ CANDLES ════════"
+days_back = input.int(1, "Days Back", minval = 1, maxval = 7, group = grp_c, tooltip = "Trading days of 7h candles to show (a day starts 18:00 NY).", display = display.none)
+hide_15   = input.bool(true, "Hide 15:00 Candle", group = grp_c, tooltip = "Hide the short 15:00–18:00 candle.", display = display.none)
+show_d    = input.bool(true, "Daily Candles", inline = "daily", group = grp_c, display = display.none)
+d_count   = input.int(1, "", minval = 1, maxval = 7, inline = "daily", group = grp_c, tooltip = "Daily candles (NY trading day) after the 7h candles.", display = display.none)
+
+grp_s = "════════ CANDLE STYLE ════════"
+bull_body   = input.color(#f7f7f7, "Body      ", inline = "body",   group = grp_s, display = display.none)
+bear_body   = input.color(#222222, "",           inline = "body",   group = grp_s, display = display.none)
+bull_border = input.color(#000000, "Border    ", inline = "border", group = grp_s, display = display.none)
+bear_border = input.color(#000000, "",           inline = "border", group = grp_s, display = display.none)
+bull_wick   = input.color(#000000, "Wick      ", inline = "wick",   group = grp_s, display = display.none)
+bear_wick   = input.color(#000000, "",           inline = "wick",   group = grp_s, tooltip = "Bullish / bearish colours.", display = display.none)
+c_gap       = input.int(1,  "Gap", minval = 0, maxval = 20, inline = "geo", group = grp_s, tooltip = "Empty bars between the candles.", display = display.none)
+offset_bars = input.int(10, "Offset From Last Bar", minval = 1, maxval = 300, group = grp_s, tooltip = "Bars between the last price bar and the 7h candles.", display = display.none)
+vl_show  = input.bool(true, "Vert. Lines", inline = "vl", group = grp_s, display = display.none)
+vl_color = input.color(color.new(#434651, 80), "", inline = "vl", group = grp_s, display = display.none)
+vl_style_str = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "vl", group = grp_s, display = display.none)
+vl_width = input.int(1, "Width", minval = 1, maxval = 4, inline = "vl", group = grp_s, tooltip = "Line at each session start (1H charts and below).", display = display.none)
+
+grp_l = "════════ LABELS ════════"
+lbl_show  = input.bool(true, "Time      ", inline = "lbl", group = grp_l, display = display.none)
+lbl_color = input.color(#434651, "", inline = "lbl", group = grp_l, display = display.none)
+lbl_size_str = input.string("Tiny", "Size", options = ["Tiny", "Small", "Normal", "Large"], inline = "lbl", group = grp_l, display = display.none)
+lbl_pos   = input.string("Bottom", "", options = ["Top", "Bottom"], inline = "lbl", group = grp_l, tooltip = "Session time labels, above or below the candles.", display = display.none)
+wd_show  = input.bool(true, "Weekday", inline = "wd", group = grp_l, display = display.none)
+wd_size_str = input.string("Tiny", "Size", options = ["Tiny", "Small", "Normal", "Large"], inline = "wd", group = grp_l, display = display.none)
+wd_pos   = input.string("Bottom", "", options = ["Top", "Bottom"], inline = "wd", group = grp_l, tooltip = "Weekday on each 18:00 candle.", display = display.none)
+ttl_show  = input.bool(true, "HTF Label ", inline = "ttl", group = grp_l, display = display.none)
+ttl_color = input.color(#434651, "", inline = "ttl", group = grp_l, display = display.none)
+ttl_size_str = input.string("Normal", "Size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "ttl", group = grp_l, display = display.none)
+ttl_pos   = input.string("Top", "", options = ["Top", "Bottom", "Both"], inline = "ttl", group = grp_l, tooltip = "7h / D title over the candle blocks.", display = display.none)
+tmr_show  = input.bool(true, "Remaining Time", inline = "tmr", group = grp_l, display = display.none)
+tmr_color = input.color(#434651, "", inline = "tmr", group = grp_l, display = display.none)
+tmr_size_str = input.string("Small", "Size", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "tmr", group = grp_l, tooltip = "Countdown to the current candle's close.", display = display.none)
+pd_show      = input.bool(true, "PDH / PDL", inline = "pd", group = grp_l, display = display.none)
+pd_color     = input.color(#434651, "", inline = "pd", group = grp_l, display = display.none)
+pd_style_str = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "pd", group = grp_l, display = display.none)
+pd_width     = input.int(1, "Width", minval = 1, maxval = 4, inline = "pd", group = grp_l, tooltip = "Previous trading day's high and low.", display = display.none)
+pdeq_show      = input.bool(true, "PD EQ", inline = "pdeq", group = grp_l, display = display.none)
+pdeq_color     = input.color(#434651, "", inline = "pdeq", group = grp_l, display = display.none)
+pdeq_style_str = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "pdeq", group = grp_l, tooltip = "Midpoint of the previous day's range.", display = display.none)
+pnleq_show      = input.bool(true, "Panel EQ", inline = "pnleq", group = grp_l, display = display.none)
+pnleq_color     = input.color(#434651, "", inline = "pnleq", group = grp_l, display = display.none)
+pnleq_style_str = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "pnleq", group = grp_l, tooltip = "Midpoint of each previous Daily candle (2+ Daily candles).", display = display.none)
+
+grp_shl = "════════ SESSION HIGH / LOW ════════"
+shl_show   = input.bool(true, "Session H / L", inline = "shl", group = grp_shl, display = display.none)
+shl_days   = input.int(1, "Days", minval = 1, maxval = 5, inline = "shl", group = grp_shl, tooltip = "High / low lines of the 18, 01 and 08 candles for the last N days.", display = display.none)
+shl_a_on   = input.bool(true, "Asia 18  ", inline = "shla", group = grp_shl, display = display.none)
+shl_a_col  = input.color(#434651, "", inline = "shla", group = grp_shl, display = display.none)
+shl_l_on   = input.bool(true, "London 01", inline = "shll", group = grp_shl, display = display.none)
+shl_l_col  = input.color(#434651, "", inline = "shll", group = grp_shl, display = display.none)
+shl_n_on   = input.bool(true, "NY 08     ", inline = "shln", group = grp_shl, display = display.none)
+shl_n_col  = input.color(#434651, "", inline = "shln", group = grp_shl, tooltip = "Sessions to mark and their colours.", display = display.none)
+shl_style  = input.string("Dashed", "Line", options = ["Solid", "Dashed", "Dotted"], inline = "shls", group = grp_shl, display = display.none)
+shl_width  = input.int(1, "Width", minval = 1, maxval = 4, inline = "shls", group = grp_shl, display = display.none)
+shl_lbl    = input.bool(true, "Labels", inline = "shlt", group = grp_shl, display = display.none)
+shl_lsize  = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large"], inline = "shlt", group = grp_shl, display = display.none)
+
+grp_cisd = "════════ CISD ════════"
+cisd_show      = input.bool(true, "CISD", inline = "cisd", group = grp_cisd, display = display.none)
+cisd_bull      = input.color(#0c3299, "", inline = "cisd", group = grp_cisd, display = display.none)
+cisd_bear      = input.color(#b22833, "", inline = "cisd", group = grp_cisd, display = display.none)
+cisd_style_str = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "cisd", group = grp_cisd, display = display.none)
+cisd_width     = input.int(2, "Width", minval = 1, maxval = 4, inline = "cisd", group = grp_cisd, tooltip = "Every CISD on the chart timeframe (1H and below), on closed candles.", display = display.none)
+cisd_tag       = input.bool(true, "Session tag", group = grp_cisd, tooltip = "Thicker line and tag when the swing is a session high / low.", display = display.none)
+cisd_side      = input.string("Both", "Show", options = ["Both", "Bullish", "Bearish"], group = grp_cisd, tooltip = "CISD direction to show.", display = display.none)
+cisd_dot       = input.bool(true, "Swing Dot", inline = "cdot", group = grp_cisd, display = display.none)
+cisd_dot_shape = input.string("●", "", options = ["●", "○", "◆", "■", "▲"], inline = "cdot", group = grp_cisd, display = display.none)
+cisd_dot_size  = input.string("Tiny", "", options = ["Tiny", "Small", "Normal", "Large"], inline = "cdot", group = grp_cisd, display = display.none)
+cisd_dot_taken = input.color(color.gray, "Taken", inline = "cdot", group = grp_cisd, tooltip = "Dot on each CISD swing; turns this colour once the swing is taken.", display = display.none)
+
+grp_smt = "════════ SMT ════════"
+show_smt      = input.bool(true, "SMT", group = grp_smt, tooltip = "SMT against correlated pairs. Can appear and disappear on the forming candle. Off = no pair data loaded.", display = display.none)
+smtTfMode     = input.string("All", "Timeframes", options = ["All", "Selected"], group = grp_smt, active = show_smt, tooltip = "All timeframes or only the ticked ones.", display = display.none)
+smt15         = input.bool(true, "15m", inline = "smttf1", group = grp_smt, active = show_smt and smtTfMode == "Selected", display = display.none)
+smt30         = input.bool(true, "30m", inline = "smttf1", group = grp_smt, active = show_smt and smtTfMode == "Selected", display = display.none)
+smt60         = input.bool(true, "1H", inline = "smttf1", group = grp_smt, active = show_smt and smtTfMode == "Selected", display = display.none)
+smt240        = input.bool(true, "4H", inline = "smttf2", group = grp_smt, active = show_smt and smtTfMode == "Selected", display = display.none)
+smt7          = input.bool(true, "7h", inline = "smttf2", group = grp_smt, active = show_smt and smtTfMode == "Selected", display = display.none)
+smtD          = input.bool(true, "Daily", inline = "smttf2", group = grp_smt, active = show_smt and smtTfMode == "Selected", tooltip = "SMT timeframes. 15m–4H need a chart at or below that timeframe.", display = display.none)
+smtOnStrip    = input.bool(true, "On Panel", inline = "smtwhere", group = grp_smt, active = show_smt, display = display.none)
+smtOnChartIn  = input.bool(true, "On Chart", inline = "smtwhere", group = grp_smt, active = show_smt, tooltip = "Draw SMT on the 7h / Daily panels and/or the chart.", display = display.none)
+smtLineColor  = input.color(#801922, "SMT Line  ", inline = "smtln", group = grp_smt, active = show_smt, display = display.none)
+smtLabelColor = input.color(#434651, "", inline = "smtln", group = grp_smt, active = show_smt, display = display.none)
+smtStyleStr   = input.string("Solid", "", options = ["Solid", "Dashed", "Dotted"], inline = "smtln", group = grp_smt, active = show_smt, display = display.none)
+smtWidth      = input.int(1, "Width", minval = 1, maxval = 4, inline = "smtln", group = grp_smt, active = show_smt, tooltip = "Line colour, label colour, style and width.", display = display.none)
+smtLabels     = input.bool(true, "SMT Labels", inline = "smtlbl", group = grp_smt, active = show_smt, display = display.none)
+smtLblWhere   = input.string("Both", "", options = ["Chart", "Panel", "Both"], inline = "smtlbl", group = grp_smt, active = show_smt and smtLabels, display = display.none)
+smtLblSizeStr = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large"], inline = "smtlbl", group = grp_smt, active = show_smt and smtLabels, tooltip = "Pair-name labels on the SMT lines.", display = display.none)
+smtLblStrip   = smtLabels and smtLblWhere != "Chart"
+smtLblChart   = smtLabels and smtLblWhere != "Panel"
+pairMode      = input.string("Automatic", "Pairs", options = ["Automatic", "Custom"], inline = "pairs", group = grp_smt, display = display.none)
+useSecondPair = input.bool(true, "Second Pair", inline = "pairs", group = grp_smt, tooltip = "Automatic: pairs picked from the chart symbol. Custom: the two symbols below.", display = display.none)
+pair1In       = input.symbol("CME_MINI:ES1!", "1.", inline = "p1", group = grp_smt, active = pairMode == "Custom", display = display.none)
+pair1InvIn    = input.bool(false, "Inverse", inline = "p1", group = grp_smt, active = pairMode == "Custom", tooltip = "The pair moves opposite to this symbol (e.g. DXY vs EURUSD).", display = display.none)
+pair2In       = input.symbol("CBOT_MINI:YM1!", "2.", inline = "p2", group = grp_smt, active = pairMode == "Custom" and useSecondPair, display = display.none)
+pair2InvIn    = input.bool(false, "Inverse", inline = "p2", group = grp_smt, active = pairMode == "Custom" and useSecondPair, display = display.none)
+
+grp_fvg = "════════ HTF FVG ════════"
+fvg_on       = input.bool(true, "FVG", inline = "fvgall", group = grp_fvg, display = display.none)
+fvg_same     = input.bool(false, "Same Colour", inline = "fvgall", group = grp_fvg, display = display.none)
+fvg_same_bu  = input.color(color.new(color.green, 90), "", inline = "fvgall", group = grp_fvg, display = display.none)
+fvg_same_be  = input.color(color.new(color.blue, 90), "", inline = "fvgall", group = grp_fvg, tooltip = "FVG: master switch. Same Colour: one colour pair for every row.", display = display.none)
+fvg_days     = input.int(30, "Look-back (days)", minval = 1, maxval = 365, group = grp_fvg, tooltip = "How far back FVGs are searched (rows up to 1D).", display = display.none)
+f1_on  = input.bool(true, "", inline = "fvg1", group = grp_fvg, display = display.none)
+f1_tf  = input.timeframe("5", "", inline = "fvg1", group = grp_fvg, display = display.none)
+f1_bu  = input.color(color.new(#00897b, 85), "", inline = "fvg1", group = grp_fvg, display = display.none)
+f1_be  = input.color(color.new(#d81b60, 85), "", inline = "fvg1", group = grp_fvg, display = display.none)
+f1_max = input.int(20, "", minval = 0, maxval = 30, inline = "fvg1", group = grp_fvg, display = display.none)
+f1_al  = input.bool(false, "🔔", inline = "fvg1", group = grp_fvg, tooltip = "Show · timeframe · bullish · bearish · max shown · 🔔 alert on first tap.", display = display.none)
+f2_on  = input.bool(true, "", inline = "fvg2", group = grp_fvg, display = display.none)
+f2_tf  = input.timeframe("15", "", inline = "fvg2", group = grp_fvg, display = display.none)
+f2_bu  = input.color(color.new(#43a047, 85), "", inline = "fvg2", group = grp_fvg, display = display.none)
+f2_be  = input.color(color.new(#e53935, 85), "", inline = "fvg2", group = grp_fvg, display = display.none)
+f2_max = input.int(20, "", minval = 0, maxval = 30, inline = "fvg2", group = grp_fvg, display = display.none)
+f2_al  = input.bool(false, "🔔", inline = "fvg2", group = grp_fvg, display = display.none)
+f3_on  = input.bool(true, "", inline = "fvg3", group = grp_fvg, display = display.none)
+f3_tf  = input.timeframe("60", "", inline = "fvg3", group = grp_fvg, display = display.none)
+f3_bu  = input.color(color.new(#1e88e5, 85), "", inline = "fvg3", group = grp_fvg, display = display.none)
+f3_be  = input.color(color.new(#fb8c00, 85), "", inline = "fvg3", group = grp_fvg, display = display.none)
+f3_max = input.int(20, "", minval = 0, maxval = 30, inline = "fvg3", group = grp_fvg, display = display.none)
+f3_al  = input.bool(false, "🔔", inline = "fvg3", group = grp_fvg, display = display.none)
+f4_on  = input.bool(true, "", inline = "fvg4", group = grp_fvg, display = display.none)
+f4_tf  = input.timeframe("240", "", inline = "fvg4", group = grp_fvg, display = display.none)
+f4_bu  = input.color(color.new(#5e35b1, 85), "", inline = "fvg4", group = grp_fvg, display = display.none)
+f4_be  = input.color(color.new(#f4511e, 85), "", inline = "fvg4", group = grp_fvg, display = display.none)
+f4_max = input.int(10, "", minval = 0, maxval = 30, inline = "fvg4", group = grp_fvg, display = display.none)
+f4_al  = input.bool(false, "🔔", inline = "fvg4", group = grp_fvg, display = display.none)
+f5_on  = input.bool(true, "", inline = "fvg5", group = grp_fvg, display = display.none)
+f5_tf  = input.timeframe("1D", "", inline = "fvg5", group = grp_fvg, display = display.none)
+f5_bu  = input.color(color.new(#3949ab, 85), "", inline = "fvg5", group = grp_fvg, display = display.none)
+f5_be  = input.color(color.new(#c62828, 85), "", inline = "fvg5", group = grp_fvg, display = display.none)
+f5_max = input.int(10, "", minval = 0, maxval = 30, inline = "fvg5", group = grp_fvg, display = display.none)
+f5_al  = input.bool(false, "🔔", inline = "fvg5", group = grp_fvg, display = display.none)
+f6_on  = input.bool(true, "", inline = "fvg6", group = grp_fvg, display = display.none)
+f6_tf  = input.timeframe("1W", "", inline = "fvg6", group = grp_fvg, display = display.none)
+f6_bu  = input.color(color.new(#6d4c41, 85), "", inline = "fvg6", group = grp_fvg, display = display.none)
+f6_be  = input.color(color.new(#546e7a, 85), "", inline = "fvg6", group = grp_fvg, display = display.none)
+f6_max = input.int(2, "", minval = 0, maxval = 30, inline = "fvg6", group = grp_fvg, display = display.none)
+f6_al  = input.bool(false, "🔔", inline = "fvg6", group = grp_fvg, display = display.none)
+fvg_hide_ltf = input.bool(true, "Hide Lower Timeframes", group = grp_fvg, tooltip = "Only timeframes above the chart's.", display = display.none)
+fvg_border   = input.bool(true, "Show Border", group = grp_fvg, tooltip = "Border on tapped / filled FVGs. Untouched FVGs always get a dark border and ✦.", display = display.none)
+fvg_only_fr  = input.bool(false, "Show Fresh Only", group = grp_fvg, tooltip = "Show only FVGs no candle has touched yet.", display = display.none)
+fvg_mit_show = input.bool(false, "Show Mitigated", inline = "fvgmit", group = grp_fvg, display = display.none)
+fvg_mit_bu   = input.color(color.new(color.gray, 95), "", inline = "fvgmit", group = grp_fvg, display = display.none)
+fvg_mit_be   = input.color(color.new(color.gray, 95), "", inline = "fvgmit", group = grp_fvg, display = display.none)
+fvg_mit_type = input.string("None", "when", options = ["None", "Wick filled", "Body filled", "Wick filled half", "Body filled half"], inline = "fvgmit", group = grp_fvg, tooltip = "Keep filled FVGs (grey) or remove them, and when an FVG counts as filled.", display = display.none)
+fvg_ce_show  = input.bool(true, "Show C.E.", inline = "fvgce", group = grp_fvg, display = display.none)
+fvg_ce_color = input.color(color.new(color.black, 60), "", inline = "fvgce", group = grp_fvg, display = display.none)
+fvg_ce_style = input.string("Dotted", "", options = ["Solid", "Dashed", "Dotted"], inline = "fvgce", group = grp_fvg, tooltip = "FVG midpoint line.", display = display.none)
+fvg_lbl_show = input.bool(true, "Show Label", inline = "fvglbl", group = grp_fvg, display = display.none)
+fvg_lbl_col  = input.color(color.new(color.black, 10), "", inline = "fvglbl", group = grp_fvg, display = display.none)
+fvg_lbl_bg   = input.color(color.new(color.white, 100), "", inline = "fvglbl", group = grp_fvg, display = display.none)
+fvg_lbl_size = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large", "Huge"], inline = "fvglbl", group = grp_fvg, tooltip = "Timeframe label after each box (✦ = untouched).", display = display.none)
+fvg_dist     = input.int(4, "Distance from current candle", minval = 0, maxval = 300, group = grp_fvg, tooltip = "Bars between the last price bar and the box ends.", display = display.none)
+
+grp_adr = "════════ ADR ════════"
+adrLen          = input.int(10, "Length", minval = 1, maxval = 100, group = grp_adr, tooltip = "Average daily range of this many completed days; % = today's range of ADR.", display = display.none)
+adrLinesShow    = input.bool(false, "ADR+ / ADR- Lines", inline = "adrln", group = grp_adr, display = display.none)
+adrLineColor    = input.color(#b2b5be, "", inline = "adrln", group = grp_adr, display = display.none)
+adrLineStyleStr = input.string("Dashed", "", options = ["Solid", "Dashed", "Dotted"], inline = "adrln", group = grp_adr, tooltip = "Today's low + ADR and high − ADR.", display = display.none)
+
+grp_tbl      = "════════ INFO TABLE ════════"
+tbl_show     = input.bool(true, "Info Table", inline = "info", group = grp_tbl, display = display.none)
+tbl_size_str = input.string("Small", "", options = ["Tiny", "Small", "Normal", "Large"], inline = "info", group = grp_tbl, display = display.none)
+tbl_border   = input.bool(true, "Border", inline = "info", group = grp_tbl, tooltip = "Rows: Asset, Time to Close, Session, ADR, SMT, Date.", display = display.none)
+tbl_pos_v    = input.string("Bottom", "Location", options = ["Top", "Middle", "Bottom"], inline = "tblpos", group = grp_tbl, display = display.none)
+tbl_pos_h    = input.string("Right", "", options = ["Left", "Center", "Right"], inline = "tblpos", group = grp_tbl, display = display.none)
+tbl_asset    = input.bool(true, "Asset", inline = "r1", group = grp_tbl, display = display.none)
+tbl_ttc      = input.bool(true, "Time to Close", inline = "r1", group = grp_tbl, display = display.none)
+tbl_sess     = input.bool(true, "Session", inline = "r1", group = grp_tbl, display = display.none)
+tbl_adr      = input.bool(true, "ADR", inline = "r2", group = grp_tbl, display = display.none)
+tbl_smt      = input.bool(true, "SMT", inline = "r2", group = grp_tbl, display = display.none)
+tbl_date     = input.bool(true, "Date", inline = "r2", group = grp_tbl, display = display.none)
+tbl_bg       = input.color(#ffffff, "Colors", inline = "tblclr", group = grp_tbl, display = display.none)
+tbl_head_bg  = input.color(#f0f3fa, "", inline = "tblclr", group = grp_tbl, display = display.none)
+tbl_txt      = input.color(#434651, "", inline = "tblclr", group = grp_tbl, tooltip = "Value background, name background, text.", display = display.none)
+
+// --- small helpers ------------------------------------------------------------------
+sizeOf(string s) =>
+    s == "Tiny" ? size.tiny : s == "Normal" ? size.normal : s == "Large" ? size.large : size.small
+styleOf(string s) =>
+    s == "Solid" ? line.style_solid : s == "Dashed" ? line.style_dashed : line.style_dotted
+
+lbl_size  = sizeOf(lbl_size_str)
+wd_size   = sizeOf(wd_size_str)
+ttl_size  = ttl_size_str == "Huge" ? size.huge : sizeOf(ttl_size_str)
+tmr_size  = tmr_size_str == "Huge" ? size.huge : sizeOf(tmr_size_str)
+smt_lsize = sizeOf(smtLblSizeStr)
+vl_style  = styleOf(vl_style_str)
+smt_style = styleOf(smtStyleStr)
+noColor   = color.new(color.black, 100)
+
+// Symbol without its exchange prefix (CBOT_MINI:YM1! -> YM1!)
+statusSym(string sym) =>
+    str.contains(sym, ":") ? array.get(str.split(sym, ":"), 1) : sym
+
+// --- correlated pairs ----------------------------------------------------------------------
+// Futures: [pair 1, pair 2]
+f_fut_pairs(string t) =>
+    string f1 = ''
+    string f2 = ''
+    if str.startswith(t, 'MES')
+        f1 := 'MNQ1!'
+        f2 := 'MYM1!'
+    else if str.startswith(t, 'MNQ')
+        f1 := 'MES1!'
+        f2 := 'MYM1!'
+    else if str.startswith(t, 'MYM')
+        f1 := 'MES1!'
+        f2 := 'MNQ1!'
+    else if str.startswith(t, 'M2K')
+        f1 := 'MES1!'
+        f2 := 'MNQ1!'
+    else if str.startswith(t, 'MGC')
+        // micro gold pairs with micro silver (COMEX micros), then gold in euro
+        f1 := 'COMEX:SIL1!'
+        f2 := 'OANDA:XAUEUR'
+    else if str.startswith(t, 'SIL')
+        f1 := 'COMEX:MGC1!'
+        f2 := 'OANDA:XAGEUR'
+    else if str.startswith(t, 'ES')
+        f1 := 'NQ1!'
+        f2 := 'YM1!'
+    else if str.startswith(t, 'NQ')
+        f1 := 'ES1!'
+        f2 := 'YM1!'
+    else if str.startswith(t, 'YM') or str.startswith(t, 'RTY')
+        f1 := 'ES1!'
+        f2 := 'NQ1!'
+    else if str.startswith(t, 'GC')
+        // a metal pairs with the same metal in euro and pound
+        f1 := 'OANDA:XAUEUR'
+        f2 := 'OANDA:XAUGBP'
+    else if str.startswith(t, 'SI')
+        f1 := 'OANDA:XAGEUR'
+        f2 := 'OANDA:XAGGBP'
+    else if str.startswith(t, 'CL') or str.startswith(t, 'MCL')
+        f1 := 'RB1!'
+        f2 := 'HO1!'
+    else if str.startswith(t, 'HO')
+        f1 := 'CL1!'
+        f2 := 'RB1!'
+    else if str.startswith(t, 'RB')
+        f1 := 'CL1!'
+        f2 := 'HO1!'
+    else if str.startswith(t, 'BTC')
+        f1 := 'ETH1!'
+    else if str.startswith(t, 'ETH')
+        f1 := 'BTC1!'
+    [f1, f2]
+
+// Automatic futures pairs are written bare ('MES1!'). A bare ticker is not reliably resolved by
+// request.*, and with ignore_invalid_symbol the failure is silent (no data, no SMT), so every bare
+// futures pair gets its exchange: CME_MINI (ES/NQ/RTY + micros), CBOT_MINI (YM/MYM), COMEX (metals),
+// NYMEX (energy), CME (crypto futures).
+futQualify(string s) =>
+    string out = s
+    if s != '' and not str.contains(s, ':')
+        string ex = str.startswith(s, 'MYM') or str.startswith(s, 'YM') ? 'CBOT_MINI:' : str.startswith(s, 'MGC') or str.startswith(s, 'GC') or str.startswith(s, 'SIL') or str.startswith(s, 'SI') ? 'COMEX:' : str.startswith(s, 'MCL') or str.startswith(s, 'CL') or str.startswith(s, 'RB') or str.startswith(s, 'HO') ? 'NYMEX:' : str.startswith(s, 'BTC') or str.startswith(s, 'ETH') ? 'CME:' : 'CME_MINI:'
+        out := ex + s
+    out
+
+// Automatic pairs: [pair 1, pair 1 fallback, pair 2, pair 2 fallback]. Brokers name the same CFD
+// differently (US500 / SPX500), so the fallback name is requested too and whichever has data is used.
+f_smt_pairs(string t) =>
+    [a1, b1, a2, b2] = switch t
+        'US100'  => ['US500', 'SPX500', 'US30', '']
+        'NAS100' => ['SPX500', 'US500', 'US30', '']
+        'USTEC'  => ['US500', 'SPX500', 'US30', '']
+        'US500'  => ['US100', 'NAS100', 'US30', '']
+        'SPX500' => ['US100', 'NAS100', 'US30', '']
+        'US30'   => ['US500', 'SPX500', 'US100', 'NAS100']
+        'XAUUSD' => ['XAUEUR', 'OANDA:XAUEUR', 'XAUGBP', 'OANDA:XAUGBP']
+        'GOLD'   => ['XAUEUR', 'OANDA:XAUEUR', 'XAUGBP', 'OANDA:XAUGBP']
+        'XAGUSD' => ['XAGEUR', 'OANDA:XAGEUR', 'XAGGBP', 'OANDA:XAGGBP']
+        'SILVER' => ['XAGEUR', 'OANDA:XAGEUR', 'XAGGBP', 'OANDA:XAGGBP']
+        'EURUSD' => ['GBPUSD', '', '', '']
+        'GBPUSD' => ['EURUSD', '', '', '']
+        'AUDUSD' => ['NZDUSD', '', '', '']
+        'NZDUSD' => ['AUDUSD', '', '', '']
+        'USDJPY' => ['USDCHF', '', 'USDCAD', '']
+        'USDCHF' => ['USDJPY', '', 'USDCAD', '']
+        'USDCAD' => ['USDCHF', '', 'USDJPY', '']
+        // FXCM energy CFDs, like CL1! <-> RB1! + HO1!
+        'USOIL'       => ['GASOLINEF', '', 'HEATINGOILF', '']
+        'GASOLINEF'   => ['USOIL', '', 'HEATINGOILF', '']
+        'HEATINGOILF' => ['USOIL', '', 'GASOLINEF', '']
+        // Crypto: BTC <-> ETH on the same exchange
+        'BTCUSDT'   => ['ETHUSDT', '', '', '']
+        'ETHUSDT'   => ['BTCUSDT', '', '', '']
+        'BTCUSDT.P' => ['ETHUSDT.P', '', '', '']
+        'ETHUSDT.P' => ['BTCUSDT.P', '', '', '']
+        'BTCUSD'    => ['ETHUSD', '', '', '']
+        'ETHUSD'    => ['BTCUSD', '', '', '']
+        => ['', '', '', '']
+    // Brokers whose index names are known: only that name is
+    // requested, no fallback request (each one costs a full 5000-bar request).
+    [kNq, kSp, kDj] = switch syminfo.prefix
+        'FX'            => ['NAS100', 'SPX500', 'US30']
+        'PEPPERSTONE'   => ['NAS100', 'US500', 'US30']
+        'CAPITALCOM'    => ['NAS100', 'SPX500', 'US30']
+        'FOREXCOM'      => ['NAS100', 'SPX500', 'US30']
+        'FPMARKETS'     => ['US100', 'US500', 'US30']
+        'TICKMILL'      => ['USTEC', 'US500', 'US30']
+        'FUSIONMARKETS' => ['NAS100', 'US500', 'US30']
+        'SKILLING'      => ['US100', 'SPX500', 'US30']
+        => ['', '', '']
+    bool tNq = t == 'US100' or t == 'NAS100' or t == 'USTEC'
+    bool tSp = t == 'US500' or t == 'SPX500'
+    if kNq != '' and (tNq or tSp or t == 'US30')
+        a1 := tSp ? kNq : kSp
+        b1 := ''
+        a2 := t == 'US30' ? kNq : kDj
+        b2 := ''
+    // FXCM has no XAUEUR / XAUGBP / XAGEUR / XAGGBP: the OANDA names directly
+    if syminfo.prefix == 'FX' and str.startswith(b1, 'OANDA:')
+        a1 := b1
+        b1 := ''
+        a2 := b2
+        b2 := ''
+    string pre = syminfo.prefix + ':'
+    // a name with its own exchange ('OANDA:XAUEUR') is used as it is
+    string p1a = a1 != '' ? (str.contains(a1, ':') ? a1 : pre + a1) : ''
+    string p1b = b1 != '' ? (str.contains(b1, ':') ? b1 : pre + b1) : ''
+    string p2a = a2 != '' ? (str.contains(a2, ':') ? a2 : pre + a2) : ''
+    string p2b = b2 != '' ? (str.contains(b2, ':') ? b2 : pre + b2) : ''
+    if p1b == p1a
+        p1b := ''
+    if p2b == p2a
+        p2b := ''
+    // Some feeds name futures '/MNQ' (front month) or '/MNQZ6' (dated): strip the slash to find the root.
+    // Pairs are still requested by their exchange names (CME_MINI:MES1!).
+    bool   slash = str.startswith(t, '/')
+    string root  = slash ? str.substring(t, 1) : t
+    if p1a == '' and (syminfo.type == 'futures' or slash)
+        [f1, f2] = f_fut_pairs(root)
+        // a dated contract (NQZ2026 / /NQZ6) pairs with the same contract of the other future (ESZ2026);
+        // the continuous chart (NQ1! / /NQ) keeps the continuous pairs
+        string sfx = str.match(root, '[FGHJKMNQUVXZ][0-9]{4}$')
+        if slash and sfx == ''
+            string m = str.match(root, '[FGHJKMNQUVXZ][0-9]{1,2}$')
+            if m != ''
+                string yd = str.substring(m, 1)
+                sfx := str.substring(m, 0, 1) + (str.length(yd) == 1 ? '202' : '20') + yd
+        if sfx != ''
+            f1 := str.endswith(f1, '1!') ? str.replace(f1, '1!', sfx) : f1
+            f2 := str.endswith(f2, '1!') ? str.replace(f2, '1!', sfx) : f2
+        p1a := futQualify(f1)
+        p2a := futQualify(f2)
+    [p1a, p1b, p2a, p2b]
+
+// Futures CFDs named …F (NAS100F, US500F, US30F, XAUUSDF, XAGUSDF): [pair 1, pair 2] on the chart's own feed
+f_ct_pairs(string t) =>
+    [p1, p2] = switch t
+        'NAS100F' => ['US500F', 'US30F']
+        'US500F'  => ['NAS100F', 'US30F']
+        'US30F'   => ['US500F', 'NAS100F']
+        'XAUUSDF' => ['XAGUSDF', '']
+        'XAGUSDF' => ['XAUUSDF', '']
+        => ['', '']
+    [p1, p2]
+
+// A …F futures CFD uses its own pairs; anything else the automatic pairs
+string tkUp  = str.upper(syminfo.ticker)
+[ctP1, ctP2] = f_ct_pairs(tkUp)
+bool   isCt  = ctP1 != ''
+string ctPre = syminfo.prefix == '' ? '' : syminfo.prefix + ':'
+[autoA1, autoB1, autoA2, autoB2] = f_smt_pairs(tkUp)
+string smtA1 = isCt ? (ctP1 == '' ? '' : ctPre + ctP1) : autoA1
+string smtB1 = isCt ? '' : autoB1
+string smtA2 = isCt ? (ctP2 == '' ? '' : ctPre + ctP2) : autoA2
+string smtB2 = isCt ? '' : autoB2
+bool   smtCustom = pairMode == "Custom"
+string pair1A    = smtCustom ? (pair1In == ticker.standard(syminfo.tickerid) ? "" : pair1In) : smtA1
+string pair1B    = smtCustom ? "" : smtB1
+string pair2A    = not useSecondPair ? "" : smtCustom ? (pair2In == ticker.standard(syminfo.tickerid) ? "" : pair2In) : smtA2
+string pair2B    = not useSecondPair or smtCustom ? "" : smtB2
+bool   pair1Inv  = smtCustom and pair1InvIn
+bool   pair2Inv  = smtCustom and pair2InvIn
+bool   needPairs = show_smt
+
+// History needed by the PD EQ scan (latest previous-day bar whose body crosses the EQ)
+max_bars_back(time, 5000)
+max_bars_back(open, 5000)
+max_bars_back(close, 5000)
+max_bars_back(high, 5000)
+max_bars_back(low, 5000)
+
+// --- data source selection -----------------------------------------------------------
+int    chart_sec = timeframe.in_seconds()
+// Chart bars nest inside the hour → use them directly, no request at all.
+bool   use_chart = chart_sec < 60 or (chart_sec <= 3600 and 3600 % chart_sec == 0)
+// Otherwise the largest timeframe that nests both in the chart bar and in the hour (= the largest divisor of 60
+// that divides the chart's minutes). One expression, no loop: the request's bar count (calc_bars_count) depends on it.
+int    chart_min = int(chart_sec / 60)
+string ltf       = chart_sec < 60 or chart_sec % 3600 == 0 or chart_sec >= 86400 ? "60" : str.tostring(chart_min % 30 == 0 ? 30 : chart_min % 20 == 0 ? 20 : chart_min % 15 == 0 ? 15 : chart_min % 12 == 0 ? 12 : chart_min % 10 == 0 ? 10 : chart_min % 6 == 0 ? 6 : chart_min % 5 == 0 ? 5 : chart_min % 4 == 0 ? 4 : chart_min % 3 == 0 ? 3 : chart_min % 2 == 0 ? 2 : 1)
+
+// Only the last N days are processed: Days Back + 2 weekend days per week + 2 days headroom.
+int  days_need = math.max(math.max(days_back, show_d ? d_count : 1), pd_show or pdeq_show or (show_smt and (smtTfMode == "All" or smtD)) ? 2 : 1)
+int  win_days  = days_need + 2 * (int(days_need / 5) + 1) + 2
+bool in_window = time >= last_bar_time - win_days * DAY_MS
+// The pair and lower-timeframe requests only feed bars inside that window, so they compute only those bars
+// (+ headroom) instead of the whole history: faster load.
+int  win_bars  = int(win_days * 86400 / chart_sec) + 200
+int  ltf_bars  = int(win_days * 86400 / timeframe.in_seconds(ltf)) + 200
+
+// --- sessions --------------------------------------------------------------------------
+sessionOf(int t) =>
+    int h = hour(t, TZ)
+    h >= 18 or h < 1 ? 0 : h < 8 ? 1 : h < 15 ? 2 : 3
+
+// Trading date of a time = the NY calendar date 6h later (Sun 18:00 → Mon).
+dayKey(int t) =>
+    int t6 = t + 6 * HOUR_MS
+    year(t6, TZ) * 10000 + month(t6, TZ) * 100 + dayofmonth(t6, TZ)
+
+sessKey(int t) =>
+    dayKey(t) * 4 + sessionOf(t)
+
+sessionText(int idx) =>
+    idx == 0 ? "18:00" : idx == 1 ? "01:00" : idx == 2 ? "08:00" : "15:00"
+
+weekdayText(int t) =>
+    int d = dayofweek(t + 6 * HOUR_MS, TZ)
+    d == dayofweek.monday ? "Mon" : d == dayofweek.tuesday ? "Tue" : d == dayofweek.wednesday ? "Wed" : d == dayofweek.thursday ? "Th" : d == dayofweek.friday ? "Fri" : d == dayofweek.saturday ? "Sat" : "Sun"
+
+// One store of candles (oldest first): the 7h sessions, or one SMT timeframe. Used for this symbol and every pair.
+type Sess
+    array<int>   k      // candle key (sorted ascending)
+    array<int>   t      // start time (first source bar)
+    array<int>   e      // end time (close of the last source bar so far)
+    array<int>   ht     // chart bar time holding the high
+    array<int>   lt     // chart bar time holding the low
+    array<float> o
+    array<float> h
+    array<float> l
+    array<float> c
+    int          mx     // max candles kept
+
+newSess(int mx) =>
+    Sess.new(array.new<int>(), array.new<int>(), array.new<int>(), array.new<int>(), array.new<int>(), array.new<float>(), array.new<float>(), array.new<float>(), array.new<float>(), mx)
+
+// Book one source bar into candle 'key'. Idempotent for a repeated bar (max / min / last close), so realtime ticks are safe.
+method book(Sess s, int key, int t, int tc, float o, float h, float l, float c, int barT) =>
+    int sz = s.k.size()
+    if sz == 0 or key != s.k.get(sz - 1)
+        s.k.push(key)
+        s.t.push(t)
+        s.e.push(tc)
+        s.ht.push(barT)
+        s.lt.push(barT)
+        s.o.push(o)
+        s.h.push(h)
+        s.l.push(l)
+        s.c.push(c)
+        if s.k.size() > s.mx
+            s.k.shift()
+            s.t.shift()
+            s.e.shift()
+            s.ht.shift()
+            s.lt.shift()
+            s.o.shift()
+            s.h.shift()
+            s.l.shift()
+            s.c.shift()
+    else
+        int j = sz - 1
+        if h > s.h.get(j)
+            s.h.set(j, h)
+            s.ht.set(j, barT)
+        if l < s.l.get(j)
+            s.l.set(j, l)
+            s.lt.set(j, barT)
+        s.c.set(j, c)
+        s.e.set(j, tc)
+    s.k.size()
+
+// --- SMT timeframes --------------------------------------------------------------------------
+// Extra SMT timeframes (index 0-4): 15m, 30m, 1H, 4H, Daily. The 7h SMT uses the 7h store itself.
+// Intraday candles are counted from 18:00 NY (4H = 18 / 22 / 02 / 06 / 10 / 14), Daily = NY trading day.
+// A timeframe is available only when the source bars nest inside it (e.g. no 15m SMT on a 1H chart).
+var array<int>    X_MIN  = array.from(15, 30, 60, 240, 1440)
+var array<string> X_NAME = array.from("15m", "30m", "1H", "4H", "D")
+int  srcSec  = use_chart ? chart_sec : timeframe.in_seconds(ltf)
+bool smtAll  = smtTfMode == "All"
+bool smt7On  = show_smt and (smtAll or smt7)
+array<bool> xOn = array.from(smtAll or smt15, smtAll or smt30, smtAll or smt60, smtAll or smt240, smtAll or smtD)
+for i = 0 to 3
+    int s = X_MIN.get(i) * 60
+    xOn.set(i, show_smt and xOn.get(i) and s >= srcSec and s % srcSec == 0)
+xOn.set(4, show_smt and xOn.get(4))
+
+xKey(int i, int dk, int m18) =>
+    i == 4 ? dk : dk * 1000 + int(m18 / X_MIN.get(i))
+
+newX() =>
+    array<Sess> a = array.new<Sess>()
+    for i = 0 to 4
+        a.push(newSess(i == 4 ? 14 : int((win_days + 1) * 1440 / X_MIN.get(i)) + 8))
+    a
+
+var Sess        S   = newSess(MAX_SESS)
+var Sess        P1A = newSess(MAX_SESS)
+var Sess        P1B = newSess(MAX_SESS)
+var Sess        P2A = newSess(MAX_SESS)
+var Sess        P2B = newSess(MAX_SESS)
+var array<Sess> XS  = newX()
+var array<Sess> X1A = newX()
+var array<Sess> X1B = newX()
+var array<Sess> X2A = newX()
+var array<Sess> X2B = newX()
+
+// Book one source bar into the 7h store and every enabled SMT timeframe store
+bookBar(Sess s7, array<Sess> xs, int t, int tc, float o, float h, float l, float c, int barT) =>
+    int dk  = dayKey(t)
+    int m18 = ((hour(t, TZ) - 18 + 24) % 24) * 60 + minute(t, TZ)
+    s7.book(dk * 4 + sessionOf(t), t, tc, o, h, l, c, barT)
+    for i = 0 to 4
+        if xOn.get(i)
+            xs.get(i).book(xKey(i, dk, m18), t, tc, o, h, l, c, barT)
+    0
+
+// One request per pair, on the same source bars as this symbol, booked by the pair's own bar times.
+bookPair(Sess s7, array<Sess> xs, string sym) =>
+    if use_chart
+        [pt, ptc, po, ph, pl, pc] = request.security(sym, timeframe.period, [time, time_close, open, high, low, close], gaps = barmerge.gaps_on, ignore_invalid_symbol = true, calc_bars_count = win_bars)
+        if not na(pt) and not na(ph)
+            bookBar(s7, xs, pt, ptc, po, ph, pl, pc, time)
+    else
+        [at, atc, ao, ah, al, ac] = request.security_lower_tf(sym, ltf, [time, time_close, open, high, low, close], ignore_invalid_symbol = true, calc_bars_count = ltf_bars)
+        if not na(at)
+            int m = at.size()
+            if m > 0
+                for k = 0 to m - 1
+                    if not na(ah.get(k))
+                        bookBar(s7, xs, at.get(k), atc.get(k), ao.get(k), ah.get(k), al.get(k), ac.get(k), time)
+    s7.k.size()
+
+if in_window
+    if use_chart
+        bookBar(S, XS, time, time_close, open, high, low, close, time)
+    else
+        [it, itc, io, ih, il, ic] = request.security_lower_tf(syminfo.tickerid, ltf, [time, time_close, open, high, low, close], calc_bars_count = ltf_bars)
+        int nI = it.size()
+        if nI > 0
+            for k = 0 to nI - 1
+                bookBar(S, XS, it.get(k), itc.get(k), io.get(k), ih.get(k), il.get(k), ic.get(k), time)
+    if needPairs
+        if pair1A != ""
+            bookPair(P1A, X1A, pair1A)
+        if pair1B != ""
+            bookPair(P1B, X1B, pair1B)
+        if pair2A != ""
+            bookPair(P2A, X2A, pair2A)
+        if pair2B != ""
+            bookPair(P2B, X2B, pair2B)
+
+// The fallback name is used only when the first choice has no data
+bool        use1B     = P1A.k.size() == 0 and P1B.k.size() > 0
+bool        use2B     = P2A.k.size() == 0 and P2B.k.size() > 0
+Sess        P1        = use1B ? P1B : P1A
+Sess        P2        = use2B ? P2B : P2A
+array<Sess> X1        = use1B ? X1B : X1A
+array<Sess> X2        = use2B ? X2B : X2A
+string      pair1Name = pair1A == "" ? "" : use1B ? pair1B : pair1A
+string      pair2Name = pair2A == "" ? "" : use2B ? pair2B : pair2A
+bool        pair1Seen = P1A.k.size() > 0 or P1B.k.size() > 0
+bool        pair2Seen = P2A.k.size() > 0 or P2B.k.size() > 0
+
+// A pair's OHLC for one candle key (inverse pairs flipped so their highs line up with our lows). Keys are sorted → binary search.
+pairAt(Sess p, int key, bool inv) =>
+    float ph = na
+    float pl = na
+    float po = na
+    float pc = na
+    int j = p.k.size() > 0 ? p.k.binary_search(key) : -1
+    if j >= 0
+        ph := inv ? -p.l.get(j) : p.h.get(j)
+        pl := inv ? -p.h.get(j) : p.l.get(j)
+        po := inv ? -p.o.get(j) : p.o.get(j)
+        pc := inv ? -p.c.get(j) : p.c.get(j)
+    [ph, pl, po, pc]
+
+// SMT between consecutive candles of one store (index i = newer, i - 1 = older), per pair, strict, removed once a
+// newer candle trades beyond it. Only candles starting at / after fromT are checked. Returns per-index flags.
+smtFlags(Sess m, Sess p1, Sess p2, int fromT) =>
+    int nM = m.k.size()
+    array<bool> be1 = array.new<bool>(nM, false)
+    array<bool> be2 = array.new<bool>(nM, false)
+    array<bool> bu1 = array.new<bool>(nM, false)
+    array<bool> bu2 = array.new<bool>(nM, false)
+    if nM > 1
+        float newerH = na
+        float newerL = na
+        for i = nM - 1 to 1
+            float ch = m.h.get(i)
+            float cl = m.l.get(i)
+            if m.t.get(i - 1) < fromT
+                break
+            float oh = m.h.get(i - 1)
+            float ol = m.l.get(i - 1)
+            [c1h, c1l, c1o, c1c] = pairAt(p1, m.k.get(i), pair1Inv)
+            [o1h, o1l, o1o, o1c] = pairAt(p1, m.k.get(i - 1), pair1Inv)
+            [c2h, c2l, c2o, c2c] = pairAt(p2, m.k.get(i), pair2Inv)
+            [o2h, o2l, o2o, o2c] = pairAt(p2, m.k.get(i - 1), pair2Inv)
+            bool ok1 = not na(c1h) and not na(o1h)
+            bool ok2 = not na(c2h) and not na(o2h)
+            bool hiGone = not na(newerH) and newerH > ch
+            bool loGone = not na(newerL) and newerL < cl
+            be1.set(i, not hiGone and ok1 and ((ch > oh and c1h < o1h) or (ch < oh and c1h > o1h)))
+            be2.set(i, not hiGone and ok2 and ((ch > oh and c2h < o2h) or (ch < oh and c2h > o2h)))
+            bu1.set(i, not loGone and ok1 and ((cl < ol and c1l > o1l) or (cl > ol and c1l < o1l)))
+            bu2.set(i, not loGone and ok2 and ((cl < ol and c2l > o2l) or (cl > ol and c2l < o2l)))
+            newerH := na(newerH) ? ch : math.max(newerH, ch)
+            newerL := na(newerL) ? cl : math.min(newerL, cl)
+    [be1, be2, bu1, bu2]
+
+// --- CISD on the chart timeframe: every swing, both directions (IC-CISD method) ----------------------------
+// Per direction, on closed candles: the first opposing candle arms it (level = its open, extreme = its low / high).
+// While armed, a new extreme re-anchors the level on the open of the first candle of the opposing run into it
+// (dojis skipped). A candle CLOSING through the level, after the extreme bar, confirms it; the swing = the lowest
+// pivot low (bullish) / highest pivot high (bearish, 3-bar pivot) between the start and the break, marked with a
+// dot. No pivot → dropped. A confirmed CISD ends the armed one in the other direction (keeps marks local).
+// Drawn only when the level candle is inside Days Back; tagged when the swing is its 7h session's high / low.
+type CisdMark
+    float lvl
+    int   t1           // open time of the level candle
+    int   t2           // close time of the confirming candle
+    bool  bull
+    float ext          // swing price (pivot)
+    int   extT         // time of the swing bar
+    int   takenT = na  // time of the bar that traded beyond the swing (dot turns grey)
+
+// [level, bars back to the run's first candle], searching back from fromOff (bias 1 = up-close run, -1 = down-close run)
+cisdLevel(int fromOff, int bias) =>
+    float lvl   = na
+    int   off   = na
+    bool  found = false
+    int   last  = math.min(fromOff + 100, bar_index, 4999)
+    if fromOff <= last
+        for i = fromOff to last
+            int att = close[i] > open[i] ? 1 : close[i] < open[i] ? -1 : 0
+            if att != 0
+                if not found
+                    if att == bias
+                        found := true
+                        lvl   := open[i]
+                        off   := i
+                else
+                    if att != bias
+                        break
+                    lvl := open[i]
+                    off := i
+    [lvl, off]
+
+// Lowest pivot low (bull) / highest pivot high (bear) between bar indexes a and b - 1 (3-bar pivot): [price, bars back]
+cisdSwing(int a, int b, bool bull) =>
+    float px  = na
+    int   off = na
+    if not na(a) and b - 1 >= a
+        for m = math.max(a, b - 300, 1) to b - 1
+            int o = bar_index - m
+            if o >= 1 and o < 4999
+                bool piv = bull ? low[o] <= low[o + 1] and low[o] <= low[o - 1] : high[o] >= high[o + 1] and high[o] >= high[o - 1]
+                if piv and (na(px) or (bull ? low[o] < px : high[o] > px))
+                    px  := bull ? low[o] : high[o]
+                    off := o
+    [px, off]
+
+bool cisdOn = cisd_show and chart_sec <= 3600
+var array<CisdMark> cisdDone = array.new<CisdMark>()   // confirmed CISDs, oldest first
+// armed state per direction: bull = bullish CISD (down-close run), bear = bearish CISD (up-close run)
+var bool  buPend = false
+var float buLvl  = na
+var int   buT1   = na
+var int   buS    = na     // bar index of the start
+var float buExt  = na
+var int   buExtI = na
+var bool  bePend = false
+var float beLvl  = na
+var int   beT1   = na
+var int   beS    = na
+var float beExt  = na
+var int   beExtI = na
+
+keepCisd(float lvl, int t1, bool bull, float ext, int extT) =>
+    cisdDone.push(CisdMark.new(lvl, t1, time_close, bull, ext, extT))
+    if cisdDone.size() > 150
+        cisdDone.shift()
+    0
+
+if cisdOn and in_window and barstate.isconfirmed
+    // bullish side
+    if buPend
+        bool newExt = low < buExt
+        if newExt
+            buExt  := low
+            buExtI := bar_index
+            [lv, of] = cisdLevel(0, -1)
+            if not na(lv)
+                buLvl := lv
+                buS   := bar_index - of
+                buT1  := time[of]
+        if bar_index > buExtI and close > buLvl
+            [sp, so] = cisdSwing(buS, bar_index, true)
+            if not na(sp)
+                keepCisd(buLvl, buT1, true, sp, time[so])
+                buPend := false
+                bePend := false   // a confirmed CISD ends the armed one the other way (keeps marks local)
+            else if not newExt
+                buPend := false
+    else if close < open
+        buPend := true
+        buLvl  := open
+        buT1   := time
+        buS    := bar_index
+        buExt  := low
+        buExtI := bar_index
+    // bearish side
+    if bePend
+        bool newExt = high > beExt
+        if newExt
+            beExt  := high
+            beExtI := bar_index
+            [lv, of] = cisdLevel(0, 1)
+            if not na(lv)
+                beLvl := lv
+                beS   := bar_index - of
+                beT1  := time[of]
+        if bar_index > beExtI and close < beLvl
+            [sp, so] = cisdSwing(beS, bar_index, false)
+            if not na(sp)
+                keepCisd(beLvl, beT1, false, sp, time[so])
+                bePend := false
+                buPend := false   // a confirmed CISD ends the armed one the other way (keeps marks local)
+            else if not newExt
+                bePend := false
+    else if close > open
+        bePend := true
+        beLvl  := open
+        beT1   := time
+        beS    := bar_index
+        beExt  := high
+        beExtI := bar_index
+
+// A swing is taken once price trades beyond it (its dot turns grey)
+if cisdOn and in_window and cisdDone.size() > 0
+    for m in cisdDone
+        if na(m.takenT) and time > m.extT and (m.bull ? low < m.ext : high > m.ext)
+            m.takenT := time
+
+// --- HTF FVG: fair value gaps of higher timeframes ---------------------------------------------------------
+// Three closed candles of a timeframe: bullish FVG when the newest candle's low is above the oldest candle's high,
+// bearish when its high is below the oldest candle's low. It exists from the close of the third candle. Candles up to
+// 1D are built from the chart bars (counted from 18:00 NY, 1D = NY trading day): no data request. Above 1D (1W): one
+// request per row. First tap = the first chart bar that trades into it (any overlap); until then it is fresh.
+// Speed: only FVGs that can still change are checked, and only on bars that reach them; drawn on the last bar only.
+type Fvg
+    int   t0               // open time of the oldest of the three candles (box start)
+    float top
+    float bot
+    bool  bull
+    bool  tapped = false   // a candle traded into it: not fresh any more
+    bool  mit    = false   // mitigated (kept grey with Show Mitigated, otherwise removed)
+    int   mitT   = na      // bar that mitigated it (box ends there)
+
+type FvgRow
+    int        src         // 0 = off, 1 = built from the chart bars, 2 = one request (above 1D)
+    int        mins        // candle length in minutes (1440 = NY trading day)
+    string     name        // label / alert text: 5m, 15m, 1H, 4H, 1D, 1W
+    color      bu
+    color      be
+    int        mx
+    bool       al
+    array<Fvg> list        // oldest first, max 100
+    int        key = na    // candle being built (src 1)
+    int        t   = na
+    float      o   = na
+    float      h   = na
+    float      l   = na
+    float      c   = na
+    float      h1  = na    // newest closed candle
+    float      l1  = na
+    int        t1  = na
+    float      h2  = na
+    float      l2  = na
+    int        t2  = na
+    float      h3  = na    // oldest of the three
+    float      l3  = na
+    int        t3  = na
+    float      bullHi = na // highest top / lowest bottom of the FVGs that still need a check on each bar
+    float      bearLo = na
+
+bool fvgWick = fvg_mit_type == "Wick filled" or fvg_mit_type == "Wick filled half"
+bool fvgBody = fvg_mit_type == "Body filled" or fvg_mit_type == "Body filled half"
+bool fvgHalf = fvg_mit_type == "Wick filled half" or fvg_mit_type == "Body filled half"
+
+fvgName(string tf) =>
+    int s = timeframe.in_seconds(tf)
+    s < 60 ? str.tostring(s) + "s" : s < 3600 ? str.tostring(int(s / 60)) + "m" : s < 86400 ? str.tostring(int(s / 3600)) + "H" : tf
+
+// src 1 needs chart bars that fit inside the row's candle; above 1D the row uses a request
+fvgRow(bool on, string tf, color bu, color be, int mx, bool al) =>
+    int  s   = timeframe.in_seconds(tf)
+    bool ok  = fvg_on and on and (fvg_hide_ltf ? chart_sec < s : chart_sec <= s)
+    int  src = not ok ? 0 : s < 86400 ? (chart_sec < 86400 and s % 60 == 0 and s % chart_sec == 0 ? 1 : 0) : s == 86400 ? 1 : 2
+    FvgRow.new(src, int(s / 60), fvgName(tf), bu, be, mx, al, array.new<Fvg>())
+
+// Highest top (bullish) / lowest bottom (bearish) of the FVGs a bar can still change: not mitigated, and not tapped
+// yet or still open to wick mitigation. A bar that stays away from both skips the row.
+method fvgBounds(FvgRow r) =>
+    float bh = na
+    float bl = na
+    for f in r.list
+        if not f.mit and (not f.tapped or fvgWick)
+            if f.bull
+                bh := na(bh) ? f.top : math.max(bh, f.top)
+            else
+                bl := na(bl) ? f.bot : math.min(bl, f.bot)
+    r.bullHi := bh
+    r.bearLo := bl
+    r
+
+method fvgMitigate(FvgRow r, int i, Fvg f) =>
+    f.mit := true
+    if fvg_mit_show
+        f.mitT := time
+    else
+        r.list.remove(i)
+    r
+
+// A candle closed (h1 / l1 = newest, h3 / l3 / t3 = oldest of three): new FVG, then body mitigation with its body
+method fvgClosed(FvgRow r, float o1, float c1) =>
+    if not na(r.h3) and (r.l1 > r.h3 or r.h1 < r.l3)
+        bool bu = r.l1 > r.h3
+        if r.list.size() == 0 or r.list.last().t0 < r.t3
+            r.list.push(Fvg.new(r.t3, bu ? r.l1 : r.l3, bu ? r.h3 : r.h1, bu))
+            if r.list.size() > 100   // over the cap: drop the oldest mitigated one, else the oldest
+                int drop = 0
+                for [j, g] in r.list
+                    if g.mit
+                        drop := j
+                        break
+                r.list.remove(drop)
+    if fvgBody and r.list.size() > 0
+        float bLo = math.min(o1, c1)
+        float bHi = math.max(o1, c1)
+        for i = r.list.size() - 1 to 0
+            Fvg f = r.list.get(i)
+            if not f.mit
+                float lvl = fvgHalf ? (f.top + f.bot) / 2 : f.bull ? f.bot : f.top
+                if f.bull ? bLo <= lvl : bHi >= lvl
+                    r.fvgMitigate(i, f)
+    r.fvgBounds()
+
+// Every bar: wick mitigation, then the first tap (realtime taps are collected for the alerts)
+method fvgBar(FvgRow r, int ri, array<int> tapRow, array<Fvg> tapF) =>
+    if r.list.size() > 0 and ((not na(r.bullHi) and low <= r.bullHi) or (not na(r.bearLo) and high >= r.bearLo))
+        for i = r.list.size() - 1 to 0
+            Fvg f = r.list.get(i)
+            if not f.mit
+                if fvgWick
+                    float lvl = fvgHalf ? (f.top + f.bot) / 2 : f.bull ? f.bot : f.top
+                    if f.bull ? low <= lvl : high >= lvl
+                        r.fvgMitigate(i, f)
+                if not f.mit and not f.tapped and low <= f.top and high >= f.bot
+                    f.tapped := true
+                    if barstate.isrealtime
+                        tapRow.push(ri)
+                        tapF.push(f)
+        r.fvgBounds()
+    r
+
+// src 1: book the chart bar into the row's candle; a new candle key closes the previous candle
+method fvgFeed(FvgRow r, int key) =>
+    if na(r.key) or key != r.key
+        if not na(r.key)
+            r.h3 := r.h2
+            r.l3 := r.l2
+            r.t3 := r.t2
+            r.h2 := r.h1
+            r.l2 := r.l1
+            r.t2 := r.t1
+            r.h1 := r.h
+            r.l1 := r.l
+            r.t1 := r.t
+            r.fvgClosed(r.o, r.c)
+        r.key := key
+        r.t   := time
+        r.o   := open
+        r.h   := high
+        r.l   := low
+    else
+        r.h := math.max(r.h, high)
+        r.l := math.min(r.l, low)
+    r.c := close
+    r
+
+// src 2 (above 1D): the last three closed candles from one request; acts when a new candle has closed
+fvgReqRow(FvgRow r, int ri, simple string tf, array<int> tapRow, array<Fvg> tapF) =>
+    [o1, h1, l1, c1, t1, h3, l3, t3] = request.security(syminfo.tickerid, tf, [open[1], high[1], low[1], close[1], time[1], high[3], low[3], time[3]])
+    if not na(t1) and (na(r.t1) or t1 != r.t1)
+        r.h1 := h1
+        r.l1 := l1
+        r.t1 := t1
+        r.h3 := h3
+        r.l3 := l3
+        r.t3 := t3
+        r.fvgClosed(o1, c1)
+    r.fvgBar(ri, tapRow, tapF)
+
+var array<FvgRow> fRows = array.new<FvgRow>()
+if fvg_on and fRows.size() == 0
+    fRows.push(fvgRow(f1_on, f1_tf, f1_bu, f1_be, f1_max, f1_al))
+    fRows.push(fvgRow(f2_on, f2_tf, f2_bu, f2_be, f2_max, f2_al))
+    fRows.push(fvgRow(f3_on, f3_tf, f3_bu, f3_be, f3_max, f3_al))
+    fRows.push(fvgRow(f4_on, f4_tf, f4_bu, f4_be, f4_max, f4_al))
+    fRows.push(fvgRow(f5_on, f5_tf, f5_bu, f5_be, f5_max, f5_al))
+    fRows.push(fvgRow(f6_on, f6_tf, f6_bu, f6_be, f6_max, f6_al))
+
+array<int> fTapRow = array.new<int>()   // FVGs first tapped on this realtime tick (row index + FVG), for the alerts
+array<Fvg> fTapF   = array.new<Fvg>()
+if fvg_on and not timeframe.ismonthly
+    if time >= last_bar_time - fvg_days * DAY_MS
+        int fDk  = dayKey(time)
+        int fM18 = ((hour(time, TZ) - 18 + 24) % 24) * 60 + minute(time, TZ)
+        for [ri, r] in fRows
+            if r.src == 1
+                r.fvgFeed(r.mins >= 1440 ? fDk : fDk * 10000 + int(fM18 / r.mins))
+                r.fvgBar(ri, fTapRow, fTapF)
+    if fRows.get(0).src == 2
+        fvgReqRow(fRows.get(0), 0, f1_tf, fTapRow, fTapF)
+    if fRows.get(1).src == 2
+        fvgReqRow(fRows.get(1), 1, f2_tf, fTapRow, fTapF)
+    if fRows.get(2).src == 2
+        fvgReqRow(fRows.get(2), 2, f3_tf, fTapRow, fTapF)
+    if fRows.get(3).src == 2
+        fvgReqRow(fRows.get(3), 3, f4_tf, fTapRow, fTapF)
+    if fRows.get(4).src == 2
+        fvgReqRow(fRows.get(4), 4, f5_tf, fTapRow, fTapF)
+    if fRows.get(5).src == 2
+        fvgReqRow(fRows.get(5), 5, f6_tf, fTapRow, fTapF)
+
+bool fvgAdr = fvg_on and chart_sec < 86400   // FVG distance filter = 1 ADR (same ADR request, no extra one)
+
+// --- ADR -----------------------------------------------------------------------------------
+adrTicker   = str.upper(syminfo.ticker)
+adrIsMetal  = str.startswith(adrTicker, "XAU") or str.startswith(adrTicker, "XAG") or str.startswith(adrTicker, "XPT") or str.startswith(adrTicker, "XPD")
+adrHasDigit = str.contains(adrTicker, "0") or str.contains(adrTicker, "1") or str.contains(adrTicker, "2") or str.contains(adrTicker, "3") or str.contains(adrTicker, "4") or str.contains(adrTicker, "5") or str.contains(adrTicker, "6") or str.contains(adrTicker, "7") or str.contains(adrTicker, "8") or str.contains(adrTicker, "9")
+adrCcy      = "USD EUR GBP JPY CHF AUD NZD CAD SEK NOK DKK SGD HKD MXN ZAR TRY PLN HUF CZK CNH CNY ILS THB INR KRW"
+adrIsFx     = not adrIsMetal and (syminfo.type == "forex" or (syminfo.type == "cfd" and str.length(adrTicker) == 6 and not adrHasDigit and str.contains(adrCcy, str.substring(adrTicker, 0, 3)) and str.contains(adrCcy, str.substring(adrTicker, 3, 6))))
+adrPip      = str.contains(adrTicker, "JPY") ? 0.01 : 0.0001
+dayIsCrypto = syminfo.type == "crypto"
+dayStartH   = adrIsFx ? 17 : 18
+
+nyNewDay(simple int h, simple bool crypto) =>
+    int off = (24 - h) * HOUR_MS
+    crypto ? timeframe.change("1D") : not na(time[1]) and dayofmonth(time + off, TZ) != dayofmonth(time[1] + off, TZ)
+
+// ADR = average high-low of the last len completed days (1H bars). Returned as [1] and requested with lookahead_on:
+// only completed hours are used, so it never repaints.
+adrReq(simple int len, simple int h, simple bool crypto) =>
+    var float   dH     = na
+    var float   dL     = na
+    var float[] ranges = array.new_float()
+    if nyNewDay(h, crypto)
+        if not na(dH)
+            ranges.push(dH - dL)
+            if ranges.size() > len
+                ranges.shift()
+        dH := high
+        dL := low
+    else
+        dH := na(dH) ? high : math.max(dH, high)
+        dL := na(dL) ? low : math.min(dL, low)
+    float adr = ranges.size() == len ? ranges.avg() : na
+    adr[1]
+
+float adrVal = na
+if (tbl_adr and tbl_show) or adrLinesShow or fvgAdr
+    adrVal := request.security(syminfo.tickerid, "60", adrReq(adrLen, dayStartH, dayIsCrypto), lookahead = barmerge.lookahead_on, calc_bars_count = (adrLen + 3) * 24)
+
+// Today's high / low so far, from the chart bars (live, no request)
+var int   adrDayStartT = na
+var float adrDayH      = na
+var float adrDayL      = na
+if nyNewDay(dayStartH, dayIsCrypto)
+    adrDayStartT := time
+    adrDayH      := high
+    adrDayL      := low
+else
+    adrDayH := na(adrDayH) ? high : math.max(adrDayH, high)
+    adrDayL := na(adrDayL) ? low : math.min(adrDayL, low)
+
+fmtPts(float v) =>
+    adrIsFx ? str.tostring(v / adrPip, "#.0") + " pips" : str.tostring(v, format.mintick) + " pts"
+
+// --- draw helpers ------------------------------------------------------------------------
+var array<box>   d_box = array.new<box>()
+var array<line>  d_ln  = array.new<line>()
+var array<label> d_lbl = array.new<label>()
+
+// A label beside a candle. slot = how many labels already sit on that side: each one adds a
+// blank (zero-width-space) line so the labels stack instead of overlapping.
+sideLabel(int x, float y, string txt, bool top, int slot, color col, string sz, string tip) =>
+    string t = txt
+    if slot > 0
+        for s = 1 to slot
+            t := top ? t + "\n" + ZW : ZW + "\n" + t
+    label.new(x, y, t, style = top ? label.style_label_down : label.style_label_up, color = noColor, textcolor = col, size = sz, tooltip = tip)
+
+// Short name for SMT labels only (visual): no exchange, no 1! / contract month, micros shown as the
+// full-size root (MES1! -> ES, MYM1! -> YM, MNQ -> NQ, MGC -> GC, SIL -> SI, M2K -> RTY); …F CFD names stay as they are (NAS100F). Logic and
+// the info table keep the real symbols.
+shortSym(string sym) =>
+    string s = statusSym(sym)
+    if str.endswith(s, '1!')
+        s := str.substring(s, 0, str.length(s) - 2)
+    string dated = str.match(s, '[FGHJKMNQUVXZ][0-9]{4}$')
+    if dated != '' and str.length(s) > str.length(dated)
+        s := str.substring(s, 0, str.length(s) - str.length(dated))
+    s := s == 'MES' ? 'ES' : s == 'MNQ' ? 'NQ' : s == 'MYM' ? 'YM' : s == 'M2K' ? 'RTY' : s == 'MGC' ? 'GC' : s == 'SIL' ? 'SI' : s == 'MCL' ? 'CL' : s
+    s
+
+lblNames(bool d1, bool d2) =>
+    string s = ""
+    if d1
+        s := shortSym(pair1Name)
+    if d2
+        s := s == "" ? shortSym(pair2Name) : s + "/" + shortSym(pair2Name)
+    s
+
+tfLabel() =>
+    int s = timeframe.in_seconds()
+    s < 60 ? str.tostring(s) + "s" : s < 3600 ? str.tostring(int(s / 60)) + "m" : s < 86400 ? str.tostring(s / 3600) + "H" : timeframe.period
+
+formatHms(int ms) =>
+    int sec = int(math.max(0, ms) / 1000)
+    str.tostring(int(sec / 3600), "00") + ":" + str.tostring(int((sec % 3600) / 60), "00") + ":" + str.tostring(sec % 60, "00")
+
+// End of the 7h session that started at t0 (session index idx): its boundary hour + 7h, or + 3h for the 15:00 stub
+sessEnd(int idx, int t0) =>
+    int bh    = idx == 0 ? 18 : idx == 1 ? 1 : idx == 2 ? 8 : 15
+    int elap  = ((hour(t0, TZ) - bh + 24) % 24) * 60 + minute(t0, TZ)
+    int sOpen = t0 - elap * 60000 - second(t0, TZ) * 1000
+    sOpen + (idx == 3 ? 3 : 7) * HOUR_MS
+
+// End of the trading day that contains t: 17:00 NY on its trading date (the NY date 6h later)
+dayEnd(int t) =>
+    int t6 = t + 6 * HOUR_MS
+    timestamp(TZ, year(t6, TZ), month(t6, TZ), dayofmonth(t6, TZ), 17, 0)
+
+// Countdown like (1:45:49) → hours:mm:ss, mm:ss, or ss when that is all that is left
+fmtLeft(int ms) =>
+    int sec = int(math.max(0, ms) / 1000)
+    int hh  = int(sec / 3600)
+    int mm  = int((sec % 3600) / 60)
+    int ss  = sec % 60
+    string r = str.tostring(ss, "00")
+    if mm > 0 or hh > 0
+        r := str.tostring(mm, "00") + ":" + r
+    if hh > 0
+        r := str.tostring(hh) + ":" + r
+    r
+
+// Block title (TF name) + remaining time, centred over / under a block of candles. Nearest to the candles:
+// the remaining time, then the title. 'skip' = candle labels already on that side (blank lines clear them).
+blockTitle(int x, float yTop, float yBot, string title, int endT, int skipTop, int skipBot) =>
+    array<label> out = array.new<label>()
+    int    ref    = barstate.isrealtime ? timenow : time_close
+    string tmrTxt = endT > ref ? "(" + fmtLeft(endT - ref) + ")" : "(Closed)"
+    for side = 0 to 1
+        bool top = side == 0
+        bool on  = top ? ttl_pos != "Bottom" : ttl_pos != "Top"
+        if on
+            int skip = top ? skipTop : skipBot
+            float y  = top ? yTop : yBot
+            if tmr_show
+                out.push(sideLabel(x, y, tmrTxt, top, skip, tmr_color, tmr_size, "Remaining time"))
+                skip += 1
+            if ttl_show
+                out.push(sideLabel(x, y, title, top, skip, ttl_color, ttl_size, ""))
+    out
+
+tablePosition(string v, string h) =>
+    v == "Top" ? (h == "Left" ? position.top_left : h == "Center" ? position.top_center : position.top_right) : v == "Middle" ? (h == "Left" ? position.middle_left : h == "Center" ? position.middle_center : position.middle_right) : (h == "Left" ? position.bottom_left : h == "Center" ? position.bottom_center : position.bottom_right)
+
+// --- draw: last bar only, delete-then-redraw ----------------------------------------------
+if barstate.islast
+    for bx in d_box
+        bx.delete()
+    d_box.clear()
+    for ln in d_ln
+        ln.delete()
+    d_ln.clear()
+    for lb in d_lbl
+        lb.delete()
+    d_lbl.clear()
+
+    // ── HTF FVGs, drawn first: the oldest drawings of this redraw, so if Pine's drawing limits are ever reached it drops
+    // FVGs, never the 7h candles / SMT / CISD. Nearest first, within 1 ADR of price on intraday charts; every box ends
+    // before the 7h candles, the timeframe just right of it (✦ = fresh, no candle has traded into it yet: dark 2 px border) ──
+    if fvg_on and fRows.size() > 0 and not timeframe.ismonthly
+        float  fRng   = chart_sec < 86400 ? adrVal : na
+        int    fRight = time + math.max(0, math.min(fvg_dist, offset_bars - 1)) * chart_sec * 1000
+        string fSz    = fvg_lbl_size == "Huge" ? size.huge : sizeOf(fvg_lbl_size)
+        string fCe    = styleOf(fvg_ce_style)
+        // Two passes per row, each up to the row's max (nearest first): mitigated (grey, underneath), then the live ones,
+        // so Show Mitigated never takes a live / fresh FVG's place
+        for r in fRows
+            if r.src > 0 and r.mx > 0 and r.list.size() > 0
+                for pass = 0 to 1
+                    bool wantMit = pass == 0
+                    if not wantMit or (fvg_mit_show and not fvg_only_fr)
+                        int cnt = 0
+                        for i = r.list.size() - 1 to 0
+                            Fvg  f       = r.list.get(i)
+                            bool isFresh = not f.tapped and not f.mit
+                            if f.mit == wantMit and (na(fRng) or (f.top > close - fRng and f.bot < close + fRng)) and (isFresh or not fvg_only_fr)
+                                color base  = fvg_same ? (f.bull ? fvg_same_bu : fvg_same_be) : (f.bull ? r.bu : r.be)
+                                color bg    = f.mit ? (f.bull ? fvg_mit_bu : fvg_mit_be) : base
+                                // fresh: the FVG's own colour, solid and 30 % darker, 2 px
+                                color bd    = isFresh ? color.rgb(color.r(base) * 0.7, color.g(base) * 0.7, color.b(base) * 0.7) : fvg_border ? color.new(bg, color.t(bg) / 3) : noColor
+                                int   right = f.mit ? f.mitT : fRight
+                                float mid   = (f.top + f.bot) / 2
+                                d_box.push(box.new(f.t0, f.top, right, f.bot, xloc = xloc.bar_time, border_color = bd, border_width = isFresh ? 2 : fvg_border ? 1 : 0, bgcolor = bg))
+                                if fvg_ce_show
+                                    d_ln.push(line.new(f.t0, mid, right, mid, xloc = xloc.bar_time, color = fvg_ce_color, style = fCe))
+                                if fvg_lbl_show
+                                    d_lbl.push(label.new(right, mid, (isFresh ? "✦" : "") + r.name, xloc = xloc.bar_time, style = label.style_label_left, color = fvg_lbl_bg, textcolor = fvg_lbl_col, size = fSz))
+                                cnt += 1
+                                if cnt >= r.mx
+                                    break
+
+    int n = S.k.size()
+    if n > 0
+        // Walk back from the newest session, counting 18:00 candles (day starts).
+        int start     = 0
+        int days_seen = 0
+        for i = n - 1 to 0
+            start := i
+            if S.k.get(i) % 4 == 0
+                days_seen += 1
+                if days_seen >= days_back
+                    break
+
+        array<int> drawn = array.new<int>()
+        for i = start to n - 1
+            if not (hide_15 and S.k.get(i) % 4 == 3)
+                drawn.push(i)
+        int cnt = drawn.size()
+
+        if cnt > 0
+            float hi = na
+            float lo = na
+            for i in drawn
+                hi := na(hi) ? S.h.get(i) : math.max(hi, S.h.get(i))
+                lo := na(lo) ? S.l.get(i) : math.min(lo, S.l.get(i))
+            float pad = (hi - lo) * 0.03
+            if pad <= 0
+                pad := syminfo.mintick * 10
+
+            // Layout, clamped to Pine's 500-bars-into-the-future limit (spacing shrinks, no candle dropped).
+            int step = C_WIDTH + c_gap
+            int room = 500 - offset_bars - C_WIDTH - (show_d ? D_GAP + d_count * (C_WIDTH + c_gap) : 0)
+            if cnt > 1 and step * (cnt - 1) > room
+                step := math.max(1, int(room / (cnt - 1)))
+            int base = bar_index + offset_bars
+
+            array<int> midOf   = array.new<int>(n, -1)   // strip x of each stored session, -1 = not drawn
+            array<int> slotTop = array.new<int>(n, 0)
+            array<int> slotBot = array.new<int>(n, 0)
+
+            for k = 0 to cnt - 1
+                int   i     = drawn.get(k)
+                float o     = S.o.get(i)
+                float h     = S.h.get(i)
+                float l     = S.l.get(i)
+                float c     = S.c.get(i)
+                bool  bull  = c >= o
+                float top   = math.max(o, c)
+                float bot   = math.min(o, c)
+                int   left  = base + k * step
+                int   right = left + C_WIDTH
+                int   mid   = left + int(C_WIDTH / 2)
+                color wc    = bull ? bull_wick : bear_wick
+                midOf.set(i, mid)
+                // Wick drawn as two segments so it never crosses the body.
+                if h > top
+                    d_ln.push(line.new(mid, h, mid, top, color = wc, width = WICK_W))
+                if l < bot
+                    d_ln.push(line.new(mid, bot, mid, l, color = wc, width = WICK_W))
+                d_box.push(box.new(left, top, right, bot, border_color = bull ? bull_border : bear_border, bgcolor = bull ? bull_body : bear_body))
+                if lbl_show
+                    bool at_top = lbl_pos == "Top"
+                    d_lbl.push(sideLabel(mid, at_top ? h + pad : l - pad, sessionText(S.k.get(i) % 4), at_top, 0, lbl_color, lbl_size, ""))
+                    if at_top
+                        slotTop.set(i, 1)
+                    else
+                        slotBot.set(i, 1)
+                if wd_show and S.k.get(i) % 4 == 0
+                    bool wd_top = wd_pos == "Top"
+                    int  sl     = wd_top ? slotTop.get(i) : slotBot.get(i)
+                    d_lbl.push(sideLabel(mid, wd_top ? h + pad : l - pad, weekdayText(S.t.get(i)), wd_top, sl, lbl_color, wd_size, ""))
+                    if wd_top
+                        slotTop.set(i, sl + 1)
+                    else
+                        slotBot.set(i, sl + 1)
+
+            int   dX1  = na                // Daily block: first / last candle middle and extremes (for its title)
+            int   dX2  = na
+            array<int> dPanX = array.new<int>()   // Daily panel: candle middles + day keys (oldest first), for the Daily SMT
+            array<int> dPanK = array.new<int>()
+            float dHi  = na
+            float dLo  = na
+            // ── HTF 1: Daily candles = NY trading days, aggregated from their own 7h sessions (newest first) ──
+            if show_d
+                array<float> dO = array.new<float>()
+                array<float> dH = array.new<float>()
+                array<float> dL = array.new<float>()
+                array<float> dC = array.new<float>()
+                array<int>   dT = array.new<int>()
+                int curDay = na
+                for i = n - 1 to 0
+                    int dayK = S.k.get(i) - S.k.get(i) % 4
+                    if na(curDay) or dayK != curDay   // comparing with na is false in Pine, so test na first
+                        if dO.size() >= d_count
+                            break
+                        curDay := dayK
+                        dO.push(S.o.get(i))
+                        dH.push(S.h.get(i))
+                        dL.push(S.l.get(i))
+                        dC.push(S.c.get(i))
+                        dT.push(S.t.get(i))
+                    else
+                        int j = dO.size() - 1
+                        dO.set(j, S.o.get(i))   // walking back: the last one set is the day's first session
+                        dH.set(j, math.max(dH.get(j), S.h.get(i)))
+                        dL.set(j, math.min(dL.get(j), S.l.get(i)))
+                        dT.set(j, S.t.get(i))
+                int nd = dO.size()
+                if nd > 0
+                    int dBase = base + (cnt - 1) * step + C_WIDTH + D_GAP
+                    array<int> dMids = array.new<int>()
+                    for k = 0 to nd - 1
+                        int   j      = nd - 1 - k        // oldest day leftmost
+                        float o      = dO.get(j)
+                        float h      = dH.get(j)
+                        float l      = dL.get(j)
+                        float c      = dC.get(j)
+                        bool  dBull  = c >= o
+                        float dTop   = math.max(o, c)
+                        float dBot   = math.min(o, c)
+                        int   dLeft  = dBase + k * step
+                        int   dMid   = dLeft + int(C_WIDTH / 2)
+                        dMids.push(dMid)
+                        dPanX.push(dMid)
+                        dPanK.push(dayKey(dT.get(j)))
+                        dX1 := na(dX1) ? dMid : dX1
+                        dX2 := dMid
+                        dHi := na(dHi) ? h : math.max(dHi, h)
+                        dLo := na(dLo) ? l : math.min(dLo, l)
+                        color dWick  = dBull ? bull_wick : bear_wick
+                        if h > dTop
+                            d_ln.push(line.new(dMid, h, dMid, dTop, color = dWick, width = WICK_W))
+                        if l < dBot
+                            d_ln.push(line.new(dMid, dBot, dMid, l, color = dWick, width = WICK_W))
+                        d_box.push(box.new(dLeft, dTop, dLeft + C_WIDTH, dBot, border_color = dBull ? bull_border : bear_border, bgcolor = dBull ? bull_body : bear_body))
+                        if lbl_show
+                            bool at_top = lbl_pos == "Top"
+                            d_lbl.push(sideLabel(dMid, at_top ? h + pad : l - pad, weekdayText(dT.get(j)), at_top, 0, lbl_color, lbl_size, "Daily"))
+                    // Panel EQ: each previous Daily candle's midpoint, drawn from it to the next Daily candle
+                    if pnleq_show and nd > 1
+                        for k = 0 to nd - 2
+                            int   j  = nd - 1 - k
+                            float eq = (dH.get(j) + dL.get(j)) / 2
+                            d_ln.push(line.new(dMids.get(k), eq, dMids.get(k + 1), eq, color = pnleq_color, style = styleOf(pnleq_style_str), width = 1))
+
+            // ── Block titles: "7h" over the 7h candles, "D" over the Daily candles, each with its countdown ──
+            if ttl_show or tmr_show
+                int sTop = 0
+                int sBot = 0
+                for i in drawn
+                    sTop := math.max(sTop, slotTop.get(i))
+                    sBot := math.max(sBot, slotBot.get(i))
+                int x7 = int((midOf.get(drawn.first()) + midOf.get(drawn.last())) / 2)
+                for lb in blockTitle(x7, hi + pad, lo - pad, "7h", sessEnd(S.k.last() % 4, S.t.last()), sTop, sBot)
+                    d_lbl.push(lb)
+                if not na(dX1)
+                    bool dLblTop = lbl_show and lbl_pos == "Top"
+                    bool dLblBot = lbl_show and lbl_pos == "Bottom"
+                    for lb in blockTitle(int((dX1 + dX2) / 2), dHi + pad, dLo - pad, "D", dayEnd(S.t.last()), dLblTop ? 1 : 0, dLblBot ? 1 : 0)
+                        d_lbl.push(lb)
+
+            bool havePairs = pair1Name != "" or pair2Name != ""
+
+            // ── SMT between consecutive sessions (i = newer, i - 1 = older), per pair ──
+            if smt7On and havePairs and (smtOnStrip or smtOnChartIn)
+                bool  onStrip = smtOnStrip
+                bool  onChart = smtOnChartIn
+                float newerH  = na
+                float newerL  = na
+                for i = n - 1 to start
+                    float ch = S.h.get(i)
+                    float cl = S.l.get(i)
+                    if i > start
+                        float oh = S.h.get(i - 1)
+                        float ol = S.l.get(i - 1)
+                        [c1h, c1l, c1o, c1c] = pairAt(P1, S.k.get(i), pair1Inv)
+                        [o1h, o1l, o1o, o1c] = pairAt(P1, S.k.get(i - 1), pair1Inv)
+                        [c2h, c2l, c2o, c2c] = pairAt(P2, S.k.get(i), pair2Inv)
+                        [o2h, o2l, o2o, o2c] = pairAt(P2, S.k.get(i - 1), pair2Inv)
+                        bool ok1   = not na(c1h) and not na(o1h)
+                        bool ok2   = not na(c2h) and not na(o2h)
+                        bool bear1 = ok1 and ((ch > oh and c1h < o1h) or (ch < oh and c1h > o1h))
+                        bool bull1 = ok1 and ((cl < ol and c1l > o1l) or (cl > ol and c1l < o1l))
+                        bool bear2 = ok2 and ((ch > oh and c2h < o2h) or (ch < oh and c2h > o2h))
+                        bool bull2 = ok2 and ((cl < ol and c2l > o2l) or (cl > ol and c2l < o2l))
+                        // traded through by a newer session → gone
+                        if not na(newerH) and newerH > ch
+                            bear1 := false
+                            bear2 := false
+                        if not na(newerL) and newerL < cl
+                            bull1 := false
+                            bull2 := false
+                        bool vis = midOf.get(i) >= 0 and midOf.get(i - 1) >= 0
+                        if vis and (bear1 or bear2)
+                            if onStrip
+                                d_ln.push(line.new(midOf.get(i - 1), oh, midOf.get(i), ch, color = smtLineColor, style = smt_style, width = smtWidth))
+                                if smtLblStrip
+                                    d_lbl.push(label.new(int((midOf.get(i - 1) + midOf.get(i)) / 2), (oh + ch) / 2, lblNames(bear1, bear2), style = label.style_label_down, color = noColor, textcolor = smtLabelColor, size = smt_lsize))
+                            if onChart
+                                int x1 = S.ht.get(i - 1)
+                                int x2 = S.ht.get(i)
+                                d_ln.push(line.new(x1, oh, x2, ch, xloc = xloc.bar_time, color = smtLineColor, style = smt_style, width = smtWidth))
+                                if smtLblChart
+                                    d_lbl.push(label.new(int((x1 + x2) / 2), (oh + ch) / 2, lblNames(bear1, bear2) + " 7h", xloc = xloc.bar_time, style = label.style_label_down, color = noColor, textcolor = smtLabelColor, size = smt_lsize))
+                        if vis and (bull1 or bull2)
+                            if onStrip
+                                d_ln.push(line.new(midOf.get(i - 1), ol, midOf.get(i), cl, color = smtLineColor, style = smt_style, width = smtWidth))
+                                if smtLblStrip
+                                    d_lbl.push(label.new(int((midOf.get(i - 1) + midOf.get(i)) / 2), (ol + cl) / 2, lblNames(bull1, bull2), style = label.style_label_up, color = noColor, textcolor = smtLabelColor, size = smt_lsize))
+                            if onChart
+                                int x1 = S.lt.get(i - 1)
+                                int x2 = S.lt.get(i)
+                                d_ln.push(line.new(x1, ol, x2, cl, xloc = xloc.bar_time, color = smtLineColor, style = smt_style, width = smtWidth))
+                                if smtLblChart
+                                    d_lbl.push(label.new(int((x1 + x2) / 2), (ol + cl) / 2, lblNames(bull1, bull2) + " 7h", xloc = xloc.bar_time, style = label.style_label_up, color = noColor, textcolor = smtLabelColor, size = smt_lsize))
+                    newerH := na(newerH) ? ch : math.max(newerH, ch)
+                    newerL := na(newerL) ? cl : math.min(newerL, cl)
+
+            // ── SMT on the other timeframes (15m / 30m / 1H / 4H / Daily): chart lines, plus the Daily panel ──
+            if show_smt and havePairs
+                for x = 0 to 4
+                    if xOn.get(x)
+                        Sess m  = XS.get(x)
+                        int  nM = m.k.size()
+                        if nM > 1
+                            int fromT = x == 4 ? m.t.get(math.max(0, nM - math.max(d_count, 2))) : S.t.get(start)
+                            [be1, be2, bu1, bu2] = smtFlags(m, X1.get(x), X2.get(x), fromT)
+                            string tfn = X_NAME.get(x)
+                            for i = 1 to nM - 1
+                                bool bear = be1.get(i) or be2.get(i)
+                                bool bull = bu1.get(i) or bu2.get(i)
+                                float oh = m.h.get(i - 1)
+                                float ch = m.h.get(i)
+                                float ol = m.l.get(i - 1)
+                                float cl = m.l.get(i)
+                                if smtOnChartIn
+                                    if bear
+                                        int x1 = m.ht.get(i - 1)
+                                        int x2 = m.ht.get(i)
+                                        d_ln.push(line.new(x1, oh, x2, ch, xloc = xloc.bar_time, color = smtLineColor, style = smt_style, width = smtWidth))
+                                        if smtLblChart
+                                            d_lbl.push(label.new(int((x1 + x2) / 2), (oh + ch) / 2, lblNames(be1.get(i), be2.get(i)) + " " + tfn, xloc = xloc.bar_time, style = label.style_label_down, color = noColor, textcolor = smtLabelColor, size = smt_lsize))
+                                    if bull
+                                        int x1 = m.lt.get(i - 1)
+                                        int x2 = m.lt.get(i)
+                                        d_ln.push(line.new(x1, ol, x2, cl, xloc = xloc.bar_time, color = smtLineColor, style = smt_style, width = smtWidth))
+                                        if smtLblChart
+                                            d_lbl.push(label.new(int((x1 + x2) / 2), (ol + cl) / 2, lblNames(bu1.get(i), bu2.get(i)) + " " + tfn, xloc = xloc.bar_time, style = label.style_label_up, color = noColor, textcolor = smtLabelColor, size = smt_lsize))
+                                // Daily SMT also on the Daily panel, between the two Daily candles when both are shown
+                                if x == 4 and smtOnStrip and (bear or bull)
+                                    int a = dPanK.indexof(m.k.get(i - 1))
+                                    int b = dPanK.indexof(m.k.get(i))
+                                    if a >= 0 and b >= 0
+                                        int xa = dPanX.get(a)
+                                        int xb = dPanX.get(b)
+                                        if bear
+                                            d_ln.push(line.new(xa, oh, xb, ch, color = smtLineColor, style = smt_style, width = smtWidth))
+                                            if smtLblStrip
+                                                d_lbl.push(label.new(int((xa + xb) / 2), (oh + ch) / 2, lblNames(be1.get(i), be2.get(i)), style = label.style_label_down, color = noColor, textcolor = smtLabelColor, size = smt_lsize))
+                                        if bull
+                                            d_ln.push(line.new(xa, ol, xb, cl, color = smtLineColor, style = smt_style, width = smtWidth))
+                                            if smtLblStrip
+                                                d_lbl.push(label.new(int((xa + xb) / 2), (ol + cl) / 2, lblNames(bu1.get(i), bu2.get(i)), style = label.style_label_up, color = noColor, textcolor = smtLabelColor, size = smt_lsize))
+
+            // CISD marks in view (every swing); the ones whose swing is its 7h session's high / low are drawn thicker
+            // and tagged A.H / A.L (18), L.H / L.L (01), N.H / N.L (08)
+            if cisdOn
+                int    fromT = S.t.get(start)
+                string dSz   = sizeOf(cisd_dot_size)
+                int    barMs = chart_sec * 1000
+                for m in cisdDone
+                    if m.t1 >= fromT and (cisd_side == "Both" or m.bull == (cisd_side == "Bullish"))
+                        int  sj   = S.k.binary_search(sessKey(m.extT))
+                        bool sess = sj >= 0 and (m.bull ? S.l.get(sj) == m.ext : S.h.get(sj) == m.ext)
+                        color col = m.bull ? cisd_bull : cisd_bear
+                        d_ln.push(line.new(m.t1, m.lvl, m.t2, m.lvl, xloc = xloc.bar_time, color = col, style = styleOf(cisd_style_str), width = sess and cisd_tag ? cisd_width + 1 : cisd_width))
+                        if sess and cisd_tag
+                            int    ix  = S.k.get(sj) % 4
+                            string tag = (ix == 0 ? "A" : ix == 1 ? "L" : ix == 2 ? "N" : "15") + (m.bull ? ".L" : ".H")
+                            d_lbl.push(label.new(m.t2, m.lvl, tag, xloc = xloc.bar_time, style = label.style_label_left, color = noColor, textcolor = col, size = size.tiny))
+                        // swing dot: grey once taken, cleared 10 bars after that
+                        if cisd_dot and (na(m.takenT) or time - m.takenT < 10 * barMs)
+                            color dc = not na(m.takenT) ? cisd_dot_taken : col
+                            d_lbl.push(label.new(m.extT, m.ext, cisd_dot_shape, xloc = xloc.bar_time, color = noColor, textcolor = dc, style = m.bull ? label.style_label_up : label.style_label_down, size = dSz))
+
+            // Vertical session lines on the price bars (<= 1H charts, where they land on real bars).
+            if vl_show and chart_sec <= 3600
+                for i in drawn
+                    int t0 = S.t.get(i)
+                    d_ln.push(line.new(t0, close, t0, close + syminfo.mintick, xloc = xloc.bar_time, extend = extend.both, color = vl_color, style = vl_style, width = vl_width))
+
+    // Previous day high / low / EQ on the chart: the NY trading day before today, read from the 7h store
+    if pd_show or pdeq_show
+        int nS = S.k.size()
+        if nS > 1
+            int todayK = S.k.last() - S.k.last() % 4
+            int iEnd   = -1   // newest session of the previous day
+            for i = nS - 1 to 0
+                if S.k.get(i) - S.k.get(i) % 4 != todayK
+                    iEnd := i
+                    break
+            if iEnd >= 0
+                int   prevK  = S.k.get(iEnd) - S.k.get(iEnd) % 4
+                int   tToday = S.t.get(iEnd + 1)
+                int   pStart = na
+                float pH     = na
+                float pL     = na
+                int   pHT    = na
+                int   pLT    = na
+                for i = iEnd to 0
+                    if S.k.get(i) - S.k.get(i) % 4 != prevK
+                        break
+                    pStart := S.t.get(i)
+                    if na(pH) or S.h.get(i) > pH
+                        pH  := S.h.get(i)
+                        pHT := S.ht.get(i)
+                    if na(pL) or S.l.get(i) < pL
+                        pL  := S.l.get(i)
+                        pLT := S.lt.get(i)
+                if pd_show
+                    d_ln.push(line.new(pHT, pH, time, pH, xloc = xloc.bar_time, color = pd_color, style = styleOf(pd_style_str), width = pd_width))
+                    d_ln.push(line.new(pLT, pL, time, pL, xloc = xloc.bar_time, color = pd_color, style = styleOf(pd_style_str), width = pd_width))
+                    d_lbl.push(label.new(time, pH, "PDH", xloc = xloc.bar_time, style = label.style_label_left, color = noColor, textcolor = pd_color, size = size.small))
+                    d_lbl.push(label.new(time, pL, "PDL", xloc = xloc.bar_time, style = label.style_label_left, color = noColor, textcolor = pd_color, size = size.small))
+                if pdeq_show
+                    // EQ starts at the latest previous-day chart bar whose body crosses it (none → no line)
+                    float eq  = (pH + pL) / 2
+                    int   eqT = na
+                    int   lim = math.min(bar_index, 4999)
+                    for o = 0 to lim
+                        int tb = time[o]
+                        if tb < pStart
+                            break
+                        if tb < tToday and math.min(open[o], close[o]) <= eq and math.max(open[o], close[o]) >= eq
+                            eqT := tb
+                            break
+                    if not na(eqT)
+                        d_ln.push(line.new(eqT, eq, time, eq, xloc = xloc.bar_time, color = pdeq_color, style = styleOf(pdeq_style_str), width = pd_width))
+                        d_lbl.push(label.new(time, eq, "PD-EQ", xloc = xloc.bar_time, style = label.style_label_left, color = noColor, textcolor = pdeq_color, size = size.small))
+
+    // Session high / low lines: 18 (Asia), 01 (London), 08 (NY) of the last N trading days, from the bar that made
+    // the extreme to the last bar; the forming session updates live
+    if shl_show and S.k.size() > 0
+        int  shlSeen = 0
+        int  shlDay  = na
+        for j = S.k.size() - 1 to 0
+            int k = S.k.get(j)
+            int d = int(k / 4)
+            if na(shlDay) or d != shlDay
+                shlSeen += 1
+                shlDay  := d
+            if shlSeen > shl_days
+                break
+            int  idx = k % 4
+            bool shlOn = idx == 0 ? shl_a_on : idx == 1 ? shl_l_on : idx == 2 ? shl_n_on : false
+            if shlOn
+                color  col = idx == 0 ? shl_a_col : idx == 1 ? shl_l_col : shl_n_col
+                string tag = idx == 0 ? "A" : idx == 1 ? "L" : "N"
+                string sn  = sessionText(idx)
+                d_ln.push(line.new(S.ht.get(j), S.h.get(j), time, S.h.get(j), xloc = xloc.bar_time, color = col, style = styleOf(shl_style), width = shl_width))
+                d_ln.push(line.new(S.lt.get(j), S.l.get(j), time, S.l.get(j), xloc = xloc.bar_time, color = col, style = styleOf(shl_style), width = shl_width))
+                if shl_lbl
+                    string sh = str.substring(sn, 0, 2)
+                    d_lbl.push(label.new(time, S.h.get(j), tag + ".H (" + sh + ")", xloc = xloc.bar_time, style = label.style_label_left, color = noColor, textcolor = col, size = sizeOf(shl_lsize)))
+                    d_lbl.push(label.new(time, S.l.get(j), tag + ".L (" + sh + ")", xloc = xloc.bar_time, style = label.style_label_left, color = noColor, textcolor = col, size = sizeOf(shl_lsize)))
+
+    // ADR+ / ADR- lines for the current day
+    if adrLinesShow and not na(adrVal) and adrVal > 0 and not na(adrDayH) and not na(adrDayL) and not na(adrDayStartT)
+        float upPx = adrDayL + adrVal
+        float dnPx = adrDayH - adrVal
+        d_ln.push(line.new(adrDayStartT, upPx, time, upPx, xloc = xloc.bar_time, color = adrLineColor, style = styleOf(adrLineStyleStr)))
+        d_ln.push(line.new(adrDayStartT, dnPx, time, dnPx, xloc = xloc.bar_time, color = adrLineColor, style = styleOf(adrLineStyleStr)))
+        d_lbl.push(label.new(time, upPx, "ADR+", xloc = xloc.bar_time, style = label.style_label_left, color = noColor, textcolor = adrLineColor, size = size.small))
+        d_lbl.push(label.new(time, dnPx, "ADR-", xloc = xloc.bar_time, style = label.style_label_left, color = noColor, textcolor = adrLineColor, size = size.small))
+
+// --- info table: two columns (name | value), rows Asset, Time to Close, Session, ADR, SMT, Date ---------
+var table infoTbl = na
+if barstate.islast
+    array<string> keys = array.new<string>()
+    array<string> vals = array.new<string>()
+    array<color>  clrs = array.new<color>()
+    color  dimClr = color.new(tbl_txt, 45)
+    string tsz    = sizeOf(tbl_size_str)
+    int    n      = S.k.size()
+    int    idx    = n > 0 ? S.k.last() % 4 : na
+    int    t0     = n > 0 ? S.t.last() : na
+    if tbl_asset
+        keys.push("Asset")
+        vals.push(syminfo.ticker + " (" + tfLabel() + ")")
+        clrs.push(tbl_txt)
+    if tbl_ttc and n > 0
+        int sEnd  = sessEnd(idx, t0)
+        int ref   = barstate.isrealtime ? timenow : time_close
+        keys.push("Time to Close")
+        vals.push(sEnd > ref ? formatHms(sEnd - ref) : "Closed")
+        clrs.push(sEnd > ref ? tbl_txt : dimClr)
+    if tbl_sess and n > 0
+        keys.push("Session")
+        vals.push(sessionText(idx))
+        clrs.push(tbl_txt)
+    if tbl_adr
+        bool adrOk = not na(adrVal) and adrVal > 0 and not na(adrDayH) and not na(adrDayL)
+        keys.push("ADR")
+        vals.push(adrOk ? fmtPts(adrVal) + " · " + str.tostring((adrDayH - adrDayL) / adrVal * 100, "0") + "%" : "n/a")
+        clrs.push(adrOk ? tbl_txt : dimClr)
+    if tbl_smt
+        string smtTxt = ""
+        if pair1Name != ""
+            smtTxt := statusSym(pair1Name) + (pair1Seen ? "" : " (no data)")
+        if pair2Name != ""
+            smtTxt := (smtTxt == "" ? "" : smtTxt + ", ") + statusSym(pair2Name) + (pair2Seen ? "" : " (no data)")
+        keys.push("SMT" + (smtCustom ? " (Custom)" : ""))
+        vals.push(not show_smt ? "Off" : smtTxt == "" ? "n/a" : smtTxt)
+        clrs.push(not show_smt or smtTxt == "" ? dimClr : tbl_txt)
+    if tbl_date
+        keys.push("Date")
+        vals.push(str.format_time(time_close, "EEE, MMM dd yyyy", TZ))
+        clrs.push(tbl_txt)
+
+    if not na(infoTbl)
+        table.delete(infoTbl)
+        infoTbl := na
+    if tbl_show and keys.size() > 0
+        color frame = tbl_border ? color.new(tbl_txt, 75) : noColor
+        infoTbl := table.new(tablePosition(tbl_pos_v, tbl_pos_h), 2, keys.size(), bgcolor = tbl_bg, frame_color = frame, frame_width = tbl_border ? 1 : 0, border_color = frame, border_width = tbl_border ? 1 : 0)
+        for r = 0 to keys.size() - 1
+            table.cell(infoTbl, 0, r, keys.get(r), text_color = tbl_txt, bgcolor = tbl_head_bg, text_size = tsz, text_halign = text.align_left, text_formatting = text.format_bold)
+            table.cell(infoTbl, 1, r, vals.get(r), text_color = clrs.get(r), bgcolor = tbl_bg, text_size = tsz, text_halign = text.align_left)
+
+// --- alerts: first tap of an FVG (plain text, for the platform's own alert pop-ups) -------------------------
+// Create: Add alert → 7h° → Any alert() function call. Rows with 🔔 only; once per bar.
+if fTapF.size() > 0
+    for [i, f] in fTapF
+        FvgRow r = fRows.get(fTapRow.get(i))
+        if r.al
+            alert((f.bull ? "Bullish" : "Bearish") + " FVG TAP — " + r.name + " | " + syminfo.ticker + " @ " + str.tostring(math.round(close, 2)), alert.freq_once_per_bar)
